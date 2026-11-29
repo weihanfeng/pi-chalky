@@ -189,7 +189,7 @@ export default function (pi: ExtensionAPI) {
     }); } catch (e: any) {  // an answer, not a request left hanging
       return res.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: String(e?.message ?? e) }));
     }
-    for (const name of host.agents.keys()) await host.reloadAgent(name);
+    await host.reloadAll();
     if (files.includes("built/card.json")) { host.shared.get("card")?.load(); host.api.history?.add("user", `rolled back to ${subject}`); }
     for (const name of host.agents.keys())
       host.api.team?.fyi("system", name, `The user rolled ${host.agent} and ${host.built} back to version ${subject}. Later changes are undone `

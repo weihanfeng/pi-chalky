@@ -129,6 +129,8 @@ const host = {
   connectHandlers: new Map<string, (send: (type: string, data: object) => void) => void>(),  // a page opened: what it gets first
   shared: new Map<string, any>(),                   // state extensions share across agents (e.g. the cards)
   reloadAfterTurn: new Map<string, boolean>(),      // agents whose extensions load again when their turn ends -> quiet
+  reloadAllAfterTurn: new Set<string>(),            // agents whose turn end reloads everyone (the reload tool)
+  reloading: Promise.resolve(),                     // reloads one at a time (two turns can end together)
   api: {} as Record<string, any>,                   // services extensions offer by name (e.g. team); the newest load wins
   file,                                             // file(res, path): send a file (type from its extension; 404 if none)
 
@@ -169,6 +171,7 @@ const host = {
       emit("error", { agent: name, text: String(e) });
       return `(error: ${e})`;
     } finally {
+      if (host.reloadAllAfterTurn.delete(name)) await host.reloadAll();
       const quiet = host.reloadAfterTurn.get(name);
       if (host.reloadAfterTurn.delete(name)) await host.reloadAgent(name, quiet);
     }
@@ -184,11 +187,25 @@ const host = {
 
   // load an agent's extensions, skills and prompt again (pi's reload; the conversation stays). quiet: no
   // "extensions reloaded" note on the page (errors still show)
-  async reloadAgent(name: string, quiet = false) {
-    const a = host.agents.get(name)!;
-    await a.session.reload();
-    for (const e of a.session.resourceLoader.getExtensions().errors) emit("error", { agent: name, text: `extension ${e.path}: ${e.error}` });
-    if (!quiet) emit("error", { agent: name, text: "extensions reloaded" });  // shown as a note on the page
+  reloadAgent(name: string, quiet = false) {
+    const run = host.reloading.then(async () => {
+      const a = host.agents.get(name);
+      if (!a) return;
+      await a.session.reload();
+      for (const e of a.session.resourceLoader.getExtensions().errors) emit("error", { agent: name, text: `extension ${e.path}: ${e.error}` });
+      if (!quiet) emit("error", { agent: name, text: "extensions reloaded" });  // shown as a note on the page
+    });
+    host.reloading = run.catch(() => {});
+    return run;
+  },
+
+  // every agent loads the same extensions, so they all load again together and none runs older code: idle ones
+  // now, busy ones when their turn ends (a reload mid-turn would swap the tools under the model)
+  async reloadAll(quiet = false) {
+    for (const a of host.agents.values()) {
+      if (a.session.isStreaming) host.reloadAfterTurn.set(a.name, quiet && (host.reloadAfterTurn.get(a.name) ?? true));
+      else { host.reloadAfterTurn.delete(a.name); await host.reloadAgent(a.name, quiet); }
+    }
   },
 
   // fresh: a new session file (an empty memory); the old files stay, and the page still shows them
@@ -479,7 +496,7 @@ async function recover(sha: string, res: http.ServerResponse) {
     try { fs.rmdirSync(path.join(HOME, d)); } catch { break; }
   }
   await git.commit({ ...REPO, message: `recover to ${subject}`, author });
-  for (const name of host.agents.keys()) await host.reloadAgent(name);
+  await host.reloadAll();
   if (files.includes("built/card.json")) { host.shared.get("card")?.load?.(); host.api.history?.add("user", `recovered to ${subject}`); }
   for (const name of host.agents.keys())
     host.api.team?.fyi("system", name, `The user recovered ${AGENT} and ${BUILT} to version ${subject} (the page was broken). `
