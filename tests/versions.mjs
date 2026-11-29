@@ -31,6 +31,7 @@ const read = (p) => fs.existsSync(p) ? fs.readFileSync(p, "utf8") : null;
 // ---- the fake model
 const served = [];  // final replies sent: {plan id}
 const model = http.createServer((req, res) => {
+  if (req.method === "GET") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "default" }] }));
   let body = "";
   req.on("data", (c) => body += c);
   req.on("end", async () => {

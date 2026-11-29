@@ -50,7 +50,8 @@ fs.writeFileSync(path.join(HOME, "data/card.json"), JSON.stringify({ form: { nam
 fs.writeFileSync(path.join(HOME, "built/board.json"), JSON.stringify({ last: 2, boards: [1, 2] }));
 
 // ---- the server, and a WebSocket like the page's ----
-const server = spawn(process.execPath, [path.join(ROOT, "server.ts")], { env: { ...process.env, CHALKY_HOME: HOME, PORT: String(PORT) }, stdio: ["ignore", "pipe", "pipe"] });
+const server = spawn(process.execPath, [path.join(ROOT, "server.ts")], { env: { ...process.env, CHALKY_HOME: HOME, PORT: String(PORT),
+  ...(!MODEL && { MODEL_BASE_URL: "http://127.0.0.1:9/v1", MODEL_API_KEY: "test" }) }, stdio: ["ignore", "pipe", "pipe"] });
 let log = "";
 server.stdout.on("data", (d) => (log += d)); server.stderr.on("data", (d) => (log += d));
 server.on("exit", (code, signal) => (log += `\n[server exited: code ${code}, signal ${signal}]`));
@@ -90,7 +91,7 @@ try {
   check(["agent", "built", "data", "workspace"].every((d) => fs.existsSync(path.join(HOME, d))), "the four folders");
   check(!fs.existsSync(path.join(HOME, "agent/ui")) && !fs.existsSync(path.join(HOME, "agent/auth.json.copy")), "agent/ holds only agent parts");
   const scripts = (await get("/page/scripts")).body;
-  check(Array.isArray(scripts) && scripts.length === 14, "every extension's browser part is listed", JSON.stringify(scripts));
+  check(Array.isArray(scripts) && scripts.length === 15, "every extension's browser part is listed", JSON.stringify(scripts));
   check(!/extension .* failed|uncaught/.test(log), "no extension failed to load", log.slice(-400));
   check((await get("/recover")).status === 200, "/recover answers");
 
@@ -246,7 +247,7 @@ try {
   check((await get("/voice/config")).body.api === false, "/voice/config (no speech-to-text API set)");
   check((await req("POST", "/voice/transcribe", "x")).status >= 400, "/voice/transcribe refuses without an API");
   const versions = (await get("/versions")).body;
-  check(Array.isArray(versions) && versions.length >= 1 && versions.at(-1).message === "original", "GET /versions (the history began as original)");
+  check(Array.isArray(versions) && versions.length >= 1 && !versions.some((v) => /^Started with/.test(v.message)), "GET /versions (the user's versions, not the release they started from)");
   const put = (await req("PUT", `/versions/${versions[0].sha}/shot`, PNG)).body;  // saved: false when the page took it first
   check(typeof put.saved === "boolean" && (await get(`/versions/${versions[0].short}/shot`)).status === 200, "a version's picture: PUT (first page wins), GET");
   const shot = await req("POST", "/screen/shot", PNG);
