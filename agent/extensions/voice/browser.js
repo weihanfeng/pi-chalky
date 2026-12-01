@@ -1,72 +1,89 @@
-// The page side of the voice extension: a microphone button left of the send button. Click to dictate, click again
-// to stop; each finished piece of speech is added to the input (to read, fix and send). /voice/voice.js does the
-// listening: the server's speech to text when it has STT_BASE_URL, else the browser's own recognition.
-// While dictating, the icon is a sound wave whose bars follow the microphone's loudness (its own AnalyserNode, so
-// it works in both modes).
+// The page side of the voice extension: a microphone button left of the send button. Click and talk; click again to
+// stop. What you say goes to the agent picked in the line at each pause where the thought is done (the server's gate
+// decides, if it has one; filler it drops just fades), so the board changes as you talk. Sent as {type: "voice"}: what
+// you say while the agent works joins one waiting message (the voice extension's index.ts).
+// The hint that it's listening is the message line itself: its underline breathes with your voice (wide when loud,
+// a short line in the middle when quiet), and your words show in the line as they're heard, faint until settled,
+// then fade once sent. /voice/voice.js does the listening (the server's provider, or the browser's recognition).
 import voice from "/voice/voice.js";
 
-const SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" ' +
-  'stroke-linejoin="round">';
-const MIC = SVG + '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
-const WAVE = SVG + [4, 8, 12, 16, 20].map((x) => `<line x1="${x}" x2="${x}" y1="10" y2="14"/>`).join("") + "</svg>";
-const SHAPE = [0.45, 0.8, 1, 0.75, 0.5];  // the middle bars reach higher
+const MIC = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" ' +
+  'stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+
+const CSS = `
+  #f button.mic.on { color: var(--accent); background: rgba(0, 113, 227, 0.1); border-color: transparent; }
+  #f .breath { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; pointer-events: none;
+               background: var(--accent); opacity: 0; transform: scaleX(0); transition: transform 0.12s linear, opacity 0.3s; }
+  #f.listening .breath { opacity: calc(0.35 + 0.65 * var(--level)); transform: scaleX(calc(0.12 + 0.88 * var(--level))); }
+  #f.listening #text, #f.listening #text::placeholder { color: transparent; caret-color: transparent; }
+  #f .heard { position: absolute; overflow: hidden; white-space: nowrap; pointer-events: none; font-size: 16.5px;
+              padding: 4px 0; box-sizing: border-box; color: var(--text); transition: opacity 0.8s 0.4s; }
+  #f .heard .tent { color: var(--muted); }
+  #f .heard.sent { opacity: 0; }
+  @media (prefers-reduced-motion: reduce) { #f.listening .breath { transform: none; } }`;
 
 export default function (page) {
-  const input = document.getElementById("text");
+  const form = document.getElementById("f"), input = document.getElementById("text");
   const button = document.createElement("button");
   button.type = "button";  // in the form: not a send
   button.className = "mic";
   button.dataset.name = "dictate";
-  button.title = "Dictate";
+  button.title = "Talk";
   button.innerHTML = MIC;
   input.after(button);
+  const breath = document.createElement("i"), heard = document.createElement("div");
+  breath.className = "breath";
+  heard.className = "heard";
+  form.append(breath, heard);
   const style = document.createElement("style");
-  style.textContent = "#f button.mic.on { color: #fff; background: #e5484d; border-color: #e5484d; }";
+  style.textContent = CSS;
   document.head.append(style);
 
-  let on = false, stopWave = null;
+  let session = null, said = "", partials = new Map();  // said: this turn's settled words; partials: seg -> words
 
-  // the wave: loudness (RMS of the mic's samples) sets the bars' height, each wobbling a little on its own
-  async function startWave() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const ctx = new AudioContext();
-    const analyser = ctx.createAnalyser();
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    const samples = new Float32Array(analyser.fftSize);
-    button.innerHTML = WAVE;
-    const bars = button.querySelectorAll("line");
-    let level = 0, frame;
-    const draw = (t) => {
-      analyser.getFloatTimeDomainData(samples);
-      const rms = Math.sqrt(samples.reduce((s, x) => s + x * x, 0) / samples.length);
-      level += (Math.min(1, rms * 8) - level) * 0.3;  // smoothed: rises and falls over a few frames
-      bars.forEach((bar, i) => {
-        const half = 1 + 8 * level * SHAPE[i] * (0.7 + 0.3 * Math.sin(t / 90 + i * 1.7));
-        bar.setAttribute("y1", 12 - half);
-        bar.setAttribute("y2", 12 + half);
-      });
-      frame = requestAnimationFrame(draw);
-    };
-    frame = requestAnimationFrame(draw);
-    return () => { cancelAnimationFrame(frame); stream.getTracks().forEach((tr) => tr.stop()); ctx.close(); button.innerHTML = MIC; };
+  // the line: over the input, which is blanked while listening (it keeps what was typed before)
+  function show(gone = "") {  // gone: words just sent or dropped, shown fading instead
+    heard.style.left = `${input.offsetLeft}px`; heard.style.top = `${input.offsetTop}px`;
+    heard.style.width = `${input.offsetWidth}px`; heard.style.height = `${input.offsetHeight}px`;
+    const tent = document.createElement("span");
+    tent.className = "tent";
+    tent.textContent = [...partials.values()].join(" ");
+    heard.replaceChildren(gone || join(input.value, said), " ", tent);
+    heard.classList.toggle("sent", !!gone);
+    heard.scrollLeft = heard.scrollWidth;  // the newest words
+  }
+  const join = (...parts) => parts.map((p) => p.trim()).filter(Boolean).join(" ");
+
+  function on(e) {
+    if (e.type === "level") form.style.setProperty("--level", Math.min(1, e.level * 8).toFixed(2));
+    else if (e.type === "partial") { partials.set(e.seg, e.text); show(); }
+    else if (e.type === "final") { partials.delete(e.seg); said = join(said, e.text); show(); }
+    else if (e.type === "turn_end" && said) {
+      const text = join(input.value, said);
+      page.send({ type: "voice", to: document.getElementById("to").value || "main", text });
+      input.value = ""; said = "";
+      show(text);
+    } else if (e.type === "drop") { const text = said; said = ""; show(text); }  // filler: faded, not sent
+    else if (e.type === "error") page.note(`voice: ${e.message}`);
+    else if (e.type === "state" && e.state === "off") {
+      if (said) input.value = join(input.value, said);  // heard but not sent (it stopped mid-thought): left to send
+      session = null; said = ""; partials.clear();
+      form.classList.remove("listening");
+      button.classList.remove("on");
+      button.title = "Talk";
+      heard.replaceChildren();
+    }
   }
 
-  const set = (state) => {
-    on = state;
-    button.classList.toggle("on", on);
-    button.title = on ? "Stop dictating" : "Dictate";
-    if (!on && stopWave) { stopWave(); stopWave = null; }
-  };
   button.addEventListener("click", async () => {
-    if (on) return voice.stop();
-    set(true);
-    startWave().then((stop) => { if (on) stopWave = stop; else stop(); }).catch(() => {});  // no wave: still dictates
-    await voice.start((text) => {
-      input.value = input.value.trim() ? `${input.value.trimEnd()} ${text}` : text;
-      input.focus();
-    }, { onState: (state, detail) => {
-      if (state === "error") { page.note(`voice: ${detail}`); voice.stop(); set(false); }
-      if (state === "off") set(false);
-    } });
+    if (session) return session.stop();
+    if (form.classList.contains("listening")) return;  // still starting
+    form.style.setProperty("--level", "0");
+    form.classList.add("listening");
+    button.classList.add("on");
+    button.title = "Stop listening";
+    show();
+    session = await voice.listen({ onEvent: on });
+    if (!session && form.classList.contains("listening")) on({ type: "state", state: "off" });  // didn't start (a screenshot)
   });
 }

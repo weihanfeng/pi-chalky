@@ -51,6 +51,7 @@ fs.writeFileSync(path.join(HOME, "built/board.json"), JSON.stringify({ last: 2, 
 
 // ---- the server, and a WebSocket like the page's ----
 const server = spawn(process.execPath, [path.join(ROOT, "server.ts")], { env: { ...process.env, CHALKY_HOME: HOME, PORT: String(PORT),
+  STT_PROVIDER: "browser",  // tests/voice.mjs tests the providers
   ...(!MODEL && { MODEL_BASE_URL: "http://127.0.0.1:9/v1", MODEL_API_KEY: "test" }) }, stdio: ["ignore", "pipe", "pipe"] });
 let log = "";
 server.stdout.on("data", (d) => (log += d)); server.stderr.on("data", (d) => (log += d));
@@ -217,7 +218,8 @@ try {
   check((await req("PUT", "/app/data/notes", JSON.stringify({ a: 1 }))).body.saved === true, "PUT /app/data/<name>");
   check(!!(await waitFor((e) => e.type === "app_data" && e.app === "notes", 3000, mark)), "event app_data");
   check((await get("/app/data/notes")).body.a === 1 && (await get("/app/data/nothing")).body && (await req("PUT", "/app/data/bad%20name", "{}")).status === 400, "GET it back; {} for none; bad names refused");
-  check((await get("/app/agents.js")).status === 200 && (await get("/voice/voice.js")).status === 200, "/app/agents.js and /voice/voice.js");
+  check((await get("/app/agents.js")).status === 200 && (await get("/voice/voice.js")).status === 200 && (await get("/voice/mic.js")).status === 200,
+    "/app/agents.js, /voice/voice.js and /voice/mic.js");
 
   section("model, mcp, commands, voice, version, screen");
   check((await get("/model/on")).status === 204 && Array.isArray((await get("/model/logins")).body.providers) && typeof (await get("/model/ready")).body.ready === "boolean", "/model/on, /model/logins, /model/ready");
@@ -244,8 +246,11 @@ try {
   send({ type: "command", agent: "agent1", text: "/thinking" });
   const th = await waitFor((e) => e.type === "command", 5000, mark);
   check(/thinking/.test(th?.text ?? ""), "the /thinking command answers", JSON.stringify(th));
-  check((await get("/voice/config")).body.api === false, "/voice/config (no speech-to-text API set)");
-  check((await req("POST", "/voice/transcribe", "x")).status >= 400, "/voice/transcribe refuses without an API");
+  check((await get("/voice/config")).body.mode === "browser", "/voice/config (no speech-to-text provider: the browser's)");
+  const closed = (p) => new Promise((done) => { const s = new WebSocket(`ws://127.0.0.1:${PORT}${p}`);
+    s.on("close", (code) => done(code)); s.on("error", () => done("refused")); });
+  check(await closed("/voice/listen") === 1008, "WS /voice/listen closes without a provider (an extension's WebSocket path)");
+  check(await closed("/nothing") === "refused", "a WebSocket at a path nobody serves is refused");
   const versions = (await get("/versions")).body;
   check(Array.isArray(versions) && versions.length >= 1 && !versions.some((v) => /^Started with/.test(v.message)), "GET /versions (the user's versions, not the release they started from)");
   const put = (await req("PUT", `/versions/${versions[0].sha}/shot`, PNG)).body;  // saved: false when the page took it first

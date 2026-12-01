@@ -197,7 +197,13 @@ Set these in the environment before starting `chalky`. All are optional.
 | `MAX_STEPS` | `30` | Most model calls an agent makes for one message before it stops |
 | `TEAM_MAX_AGENTS` | `8` | Most agents working at once |
 | `HISTORY_KEEP_DAYS` | `7` | How long undo and redo steps are kept |
-| `STT_BASE_URL`, `STT_API_KEY`, `STT_MODEL` | browser's own | An OpenAI-compatible speech-to-text endpoint for the microphone (`STT_MODEL` defaults to `whisper-1`) |
+| `STT_PROVIDER` | `browser` | Speech to text for the microphone: `deepgram` (streams, words show as you speak), `openai-batch` (any OpenAI-style `/audio/transcriptions` endpoint, a piece at each pause) or `browser` (the browser's own) |
+| `STT_MODEL` | per provider | The provider's model (`nova-3` for Deepgram, `whisper-1` for `openai-batch`) |
+| `DEEPGRAM_API_KEY` | | The key for `deepgram` |
+| `STT_BASE_URL`, `STT_API_KEY` | | The endpoint and key for `openai-batch` (`STT_BASE_URL` alone also picks it, as before) |
+| `VOICE_GATE` | `off` | A decision model that checks, at each pause in speech, whether what was said is ready for the agent, so a pause mid-thought or an "um" doesn't cost a turn: `clef-flash`, `clef` (Cloudflare) or `jev` (TypeSafe). Off: every pause sends |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | | For `clef-flash` and `clef` (a token with Workers AI permission) |
+| `TYPESAFE_API_KEY` | | For `jev` |
 
 ## Run from source
 

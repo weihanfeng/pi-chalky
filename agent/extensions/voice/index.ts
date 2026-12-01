@@ -1,39 +1,46 @@
-// Voice input: speech to text. The browser half: a microphone button by the send
-// button (browser.js) and /voice/voice.js, which apps can import too.
-// Settings (environment, like MODEL_*): STT_BASE_URL, STT_MODEL, STT_API_KEY. With STT_BASE_URL set, audio goes to
-// POST {STT_BASE_URL}/audio/transcriptions, OpenAI's endpoint, which most providers speak (OpenAI, Groq, Mistral,
-// vLLM; others through LiteLLM). Without it, voice.js uses the browser's own speech recognition.
-// The key stays here: apps are agent-written code, so they post audio to this server, never to the provider.
-//   GET  /voice/config      {"api": true | false}: whether audio can go to the API
-//   POST /voice/transcribe  multipart: file (a complete audio file, e.g. chunk.webm), language?, prompt?
-//   GET  /voice/voice.js    the browser side, for the page (browser.js) and for apps
-//                               -> {"text"} or {"error"} (with the provider's status)
-import { Readable } from "node:stream";
+// Voice input: speech to text, streamed. The browser half: /voice/voice.js (the page's microphone button, browser.js,
+// and apps import it) with its mic.js; the server half: a session per listening (session.ts) and the providers
+// behind it (providers/: all send the same events, so switching is a setting).
+// Settings (environment, like MODEL_*):
+//   STT_PROVIDER  deepgram | openai-batch | browser (the default; with only STT_BASE_URL set: openai-batch)
+//   STT_MODEL     the provider's model (each has a default)
+//   and the provider's own: deepgram DEEPGRAM_API_KEY; openai-batch STT_BASE_URL, STT_API_KEY (see each file)
+//   VOICE_GATE    clef-flash | clef | jev | off (the default): a decision model that says, at each pause, whether
+//                 what was said is ready for the agent (gates/), with its own key
+// "browser": no provider here; voice.js uses the browser's own speech recognition (Chrome, Edge, Safari).
+// The key stays here: apps are agent-written code, so they stream audio to this server, never to the provider.
+//   GET /voice/config     {"mode": "stream" | "browser", "partials": bool, "problem"?: what the settings lack}
+//   WS  /voice/listen     a session (session.ts has its messages)
+//   GET /voice/voice.js   the browser side;  GET /voice/mic.js  its AudioWorklet
+// The page's speech for an agent arrives as {"type": "voice", "to", "text"} and goes to the team with speak(): what
+// the user says while the agent works joins one waiting message, so a long talk isn't a turn per pause.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { configuredGate, decide } from "./gates/index.ts";
+import { configured } from "./providers/index.ts";
+import { session } from "./session.ts";
 
 const host = (globalThis as any).chalky;
 
 export default function (_pi: ExtensionAPI) {
-  const base = (process.env.STT_BASE_URL || "").replace(/\/$/, "");
-  const json = (res: any, status: number, data: object) =>
-    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
+  const stt = configured();
+  const gate = configuredGate();
+  if (!host.wsRoutes.has("/voice/listen")) {  // said once, not by every agent's load
+    if (stt.problem) console.error(`voice: ${stt.problem}; the page uses the browser's speech recognition`);
+    if (gate.problem) console.error(`voice: ${gate.problem}; every pause sends`);
+  }
+  const judge = gate.gate && ((said: string, lastSent: string) => decide(gate.gate!, said, lastSent));
+  const config = stt.provider ? { mode: "stream", partials: stt.provider.partials } : { mode: "browser", partials: true, problem: stt.problem };
 
-  host.routes.set("/voice/voice.js", (_req: any, res: any) => host.file(res, `${import.meta.dirname}/voice.js`));
-  host.routes.set("/voice/config", (_req: any, res: any) => json(res, 200, { api: !!base }));
-
-  host.routes.set("/voice/transcribe", async (req: any, res: any) => {
-    if (!base) return json(res, 400, { error: "no STT_BASE_URL: use the browser's speech recognition" });
-    try {
-      // the page's form as is, plus the model (Node reads multipart itself: Request.formData)
-      const form = await new Request("http://local", { method: "POST", headers: req.headers,
-        body: Readable.toWeb(req) as any, duplex: "half" } as any).formData();
-      if (!(form.get("file") instanceof Blob)) return json(res, 400, { error: "no audio file" });
-      form.set("model", process.env.STT_MODEL || "whisper-1");
-      const r = await fetch(`${base}/audio/transcriptions`, { method: "POST", body: form,
-        headers: process.env.STT_API_KEY ? { authorization: `Bearer ${process.env.STT_API_KEY}` } : {} });
-      const data: any = await r.json().catch(() => ({}));
-      if (!r.ok) return json(res, 502, { error: `speech to text: ${r.status} ${data.error?.message ?? ""}`.trim() });
-      json(res, 200, { text: data.text ?? "" });
-    } catch (e: any) { json(res, 502, { error: `speech to text: ${e.message}` }); }
+  for (const name of ["voice.js", "mic.js"]) host.routes.set(`/voice/${name}`, (_req: any, res: any) => host.file(res, `${import.meta.dirname}/${name}`));
+  host.routes.set("/voice/config", (_req: any, res: any) =>
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(config)));
+  host.wsRoutes.set("/voice/listen", (sock: any) => {
+    if (!stt.provider) return sock.close(1008, "no speech-to-text provider: use the browser's");
+    session(sock, stt.provider, stt.model!, { judge });
+  });
+  host.pageHandlers.set("voice", (msg: any) => {
+    if (msg.type !== "voice" || !String(msg.text ?? "").trim()) return;
+    const to = msg.to === "main" || !host.agents.has(msg.to) ? "agent1" : msg.to;  // as the page's chat
+    if (host.api.team) host.api.team.speak(to, msg.text.trim()); else host.send("user", to, msg.text.trim());
   });
 }

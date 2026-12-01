@@ -1,7 +1,8 @@
 // Host: the fixed core under the agents. Everything else, the page included, is a pi extension in
 // agent/extensions/<name>/ (agents can change those; this file they can't). This file only:
 //   - lays out the four places (agent/, built/, data/, workspace/) and moves an older layout into them once;
-//   - runs the web server: its WebSocket /ws, /built/ (what the agents made), and every route extensions add;
+//   - runs the web server: its WebSocket /ws, /built/ (what the agents made), and every route (and WebSocket path)
+//     extensions add;
 //   - keeps one pi AgentSession per agent (session name = agent name; saved under data/sessions/<agent>);
 //   - keeps the rule for the version history (host.history) and serves /recover, going back to a working version
 //     when an agent broke the page (the safety net);
@@ -123,6 +124,7 @@ const host = {
   isAgentPart,                                      // isAgentPart(path in agent/): whether it is part of an agent
   agents: new Map<string, Agent>(),
   routes: new Map<string, (req: http.IncomingMessage, res: http.ServerResponse) => void>(),  // path -> handler (a path ending in /: also every path under it)
+  wsRoutes: new Map<string, (sock: any, req: http.IncomingMessage) => void>(),  // path -> handler of each WebSocket opened there
   pageHandlers: new Map<string, (msg: any) => void>(),  // one per extension (not per agent): key -> handler
   eventHandlers: new Map<string, (agent: string, ev: any) => void>(),  // every pi event of every agent (session.subscribe:
                                                     // also what pi.on misses, e.g. a message filed while idle); key -> handler
@@ -272,7 +274,7 @@ const text = (content: any) => typeof content === "string" ? content
 
 const emit = (type: string, data: object) => host.broadcast(type, data);
 
-// ---- web server: /ws, and the routes extensions add ----
+// ---- web server: /ws, and the routes (and WebSocket paths) extensions add ----
 const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
   ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
 function file(res: http.ServerResponse, p: string) {
@@ -521,13 +523,22 @@ const server = http.createServer((req, res) => {
   res.writeHead(404).end();
 });
 
-new WebSocketServer({ server, path: "/ws" }).on("connection", (sock) => {
+// WebSockets: /ws (the page's), else an extension's path (host.wsRoutes); any other path is refused
+const wss = new WebSocketServer({ noServer: true });
+server.on("upgrade", (req, socket, head) => {
+  const url = new URL(req.url!, "http://x").pathname;
+  const handler = url === "/ws" ? pageSocket : host.wsRoutes.get(url);
+  if (!handler) return void socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+  wss.handleUpgrade(req, socket, head, (sock) => handler(sock, req));
+});
+
+function pageSocket(sock: any) {
   const send = (type: string, data: object) => sock.send(JSON.stringify({ type, ...data }));
   send("status", { agents: host.status() });
   for (const [key, fn] of host.connectHandlers) try { fn(send); } catch (e) { console.error(`connect handler ${key}:`, e); }
   sockets.add(sock);
   sock.on("close", () => sockets.delete(sock));
-  sock.on("message", async (raw) => {
+  sock.on("message", async (raw: Buffer) => {
     const data = JSON.parse(String(raw));
     const kind = data.type ?? "chat";
     if (kind === "chat") host.send("user", data.to === "main" || !host.agents.has(data.to) ? "agent1" : data.to, data.text);
@@ -537,7 +548,7 @@ new WebSocketServer({ server, path: "/ws" }).on("connection", (sock) => {
       emit("stopped", { agent: "all" });
     } else for (const fn of host.pageHandlers.values()) await fn(data);
   });
-});
+}
 
 // agent1, then every agent saved by an earlier run (their conversations come back from their session files)
 await host.createAgent("agent1", "the user's main agent");
