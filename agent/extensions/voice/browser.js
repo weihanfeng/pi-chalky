@@ -5,7 +5,11 @@
 // The hint that it's listening is the message line itself: its underline breathes with your voice (wide when loud,
 // a short line in the middle when quiet), and your words show in the line as they're heard, faint until settled,
 // then fade once sent. /voice/voice.js does the listening (the server's provider, or the browser's recognition).
+// When something doesn't work it says so in a notice (top right), once per page load: a warning when voice goes on
+// without it (the browser's recognition instead of the server's; no decision model), an error when it can't; both
+// offer "Fix in /voice" (the settings sheet: settings.js).
 import voice from "/voice/voice.js";
+import voiceSettings from "/voice/settings.js";
 
 const MIC = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" ' +
   'stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
@@ -20,7 +24,10 @@ const CSS = `
               padding: 4px 0; box-sizing: border-box; color: var(--text); transition: opacity 0.8s 0.4s; }
   #f .heard .tent { color: var(--muted); }
   #f .heard.sent { opacity: 0; }
-  @media (prefers-reduced-motion: reduce) { #f.listening .breath { transform: none; } }`;
+  @media (prefers-reduced-motion: reduce) { #f.listening .breath { transform: none; } }
+  #notices .voice-say { display: flex; gap: 8px; flex: 1 1 220px; }
+  #notices .voice-say::before { content: ""; width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; flex: none; background: #d98a1a; }
+  #notices .voice-say.bad::before { background: var(--danger); }`;
 
 export default function (page) {
   const form = document.getElementById("f"), input = document.getElementById("text");
@@ -38,6 +45,17 @@ export default function (page) {
   const style = document.createElement("style");
   style.textContent = CSS;
   document.head.append(style);
+  const settings = voiceSettings(page);
+
+  const told = new Set();  // each problem once per page load
+  async function tell(message, bad, fixable) {
+    if (told.has(message)) return;
+    told.add(message);
+    const say = Object.assign(document.createElement("span"), { className: `voice-say${bad ? " bad" : ""}`, textContent: message });
+    const fix = fixable && await settings.available && Object.assign(document.createElement("button"), { className: "go", textContent: "Fix in /voice" });
+    const notice = page.notice(fix ? [say, fix] : say);
+    if (fix) fix.onclick = () => { notice.close(); settings.open(); };
+  }
 
   let session = null, said = "", partials = new Map();  // said: this turn's settled words; partials: seg -> words
 
@@ -64,7 +82,8 @@ export default function (page) {
       input.value = ""; said = "";
       show(text);
     } else if (e.type === "drop") { const text = said; said = ""; show(text); }  // filler: faded, not sent
-    else if (e.type === "error") page.note(`voice: ${e.message}`);
+    else if (e.type === "warning") tell(e.message, false, true);
+    else if (e.type === "error") tell(e.code === "audio" ? `Voice can't use the microphone: ${e.message.replace(/^microphone: /, "")}` : e.message, true, e.code !== "audio");
     else if (e.type === "state" && e.state === "off") {
       if (said) input.value = join(input.value, said);  // heard but not sent (it stopped mid-thought): left to send
       session = null; said = ""; partials.clear();

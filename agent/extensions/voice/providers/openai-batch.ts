@@ -1,9 +1,10 @@
 // Any OpenAI-style transcription endpoint: POST {STT_BASE_URL}/audio/transcriptions, one complete audio file per
-// request (OpenAI, Groq, Mistral, vLLM; others through LiteLLM). Settings: STT_BASE_URL, STT_API_KEY, STT_MODEL
-// (default whisper-1).
+// request (OpenAI, Groq, Mistral, vLLM; others through LiteLLM). Settings (../settings.ts): STT_BASE_URL,
+// STT_API_KEY, STT_MODEL (default whisper-1).
 // It takes whole files, so the stream is cut into pieces here, at pauses: a piece ends after QUIET_MS of quiet once it
 // is MIN_MS long, or at MAX_MS anyway; pieces without speech aren't sent. Each piece is one final (no partials), sent
 // one at a time, in order, with the text before it as the prompt; a piece cut at a pause is followed by turn_end.
+import { setting } from "../settings.ts";
 import { fail, type Provider, type SttEvent } from "./types.ts";
 
 const QUIET_MS = 700, MIN_MS = 2000, MAX_MS = 10000;
@@ -25,12 +26,13 @@ const rms = (pcm: Buffer) => {
 };
 
 const provider: Provider = {
+  label: "the speech-to-text endpoint",
   model: "whisper-1",
   partials: false,
-  problem: () => process.env.STT_BASE_URL ? null : "STT_PROVIDER=openai-batch needs STT_BASE_URL",
+  problem: () => setting("STT_BASE_URL") ? null : "The OpenAI-style endpoint needs a base URL",
 
   async open({ model, language }, emit) {
-    const base = process.env.STT_BASE_URL!.replace(/\/$/, "");
+    const base = setting("STT_BASE_URL")!.replace(/\/$/, ""), key = setting("STT_API_KEY");
     let piece: Buffer[] = [], pieceStart = 0, at = 0;  // at: seconds of audio so far
     let floor = 0.005, spoke = false, quietSince: number | null = null;  // floor: the room's quiet level, learned
     let lastText = "", queue = Promise.resolve(), failed = false;
@@ -45,7 +47,7 @@ const provider: Provider = {
       let event: SttEvent | null = null;
       try {
         const r = await fetch(`${base}/audio/transcriptions`, { method: "POST", body: form,
-          headers: process.env.STT_API_KEY ? { authorization: `Bearer ${process.env.STT_API_KEY}` } : {} });
+          headers: key ? { authorization: `Bearer ${key}` } : {} });
         const data: any = await r.json().catch(() => ({}));
         const why = `speech to text: ${r.status} ${data.error?.message ?? ""}`.trim();
         if (r.status === 401 || r.status === 403) event = fail("auth", why);

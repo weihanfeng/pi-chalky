@@ -3,26 +3,31 @@
 //   in:  {"type": "start", "language"?, "keyterms"?}, then audio (binary frames: 16 kHz mono PCM16), then {"type": "stop"}
 //   out: the provider's events (providers/types.ts), made session-wide: times from the session's start, segment ids
 //        unique across streams; plus {"type": "state", "state": "listening"} once it listens and "off" at the end,
-//        after which the socket closes. An error the provider can't recover from is sent, then off.
+//        after which the socket closes. An error the provider can't recover from is sent (with "reason": what it
+//        means, in words), then off: voice.js then carries on with the browser's own recognition.
 // When a stream drops (an error with retry), a new one opens and gets the last REPLAY_S seconds again, so the words
 // said while it dropped aren't lost; finals that end where earlier ones did are the replay's repeats, and dropped.
 // turn_end only follows a final (none twice in a row), and the last words get one when the session stops.
 // With a gate (judge: gates/index.ts), a pause asks it first whether what was said since the last turn_end is ready:
 // send -> turn_end; wait -> nothing yet (the next pause asks again, with more words); drop -> {"type": "drop"} (the
 // words are discarded). It can't hold words for long: HOLD_S of quiet after a wait sends them, and so does a pause
-// once they're MAX_HOLD_S old; so does a gate that fails or is late, and the session's stop.
-import type { Verdict } from "./gates/index.ts";
-import type { Options, Provider, Stream, SttEvent } from "./providers/types.ts";
+// once they're MAX_HOLD_S old; so does a gate that fails or is late, and the session's stop. A gate whose key is
+// refused (or out of allowance), or that is late LATE_MAX times in a row, is off for the rest of the session, with
+// {"type": "warning", "source": "decision", "message"}: voice carries on, sending at every pause.
+// report(part, reason, remember): each problem, for /voice to show; remember: a refused key, not worth trying again.
+import type { GateError, Verdict } from "./gates/index.ts";
+import { reason, type Options, type Provider, type Stream, type SttEvent } from "./providers/types.ts";
 
 const REPLAY_S = 3, RETRIES = 3, MAX_S = 30 * 60;  // a session hears at most half an hour
-const HOLD_S = 5, MAX_HOLD_S = 20;
+const HOLD_S = 5, MAX_HOLD_S = 20, LATE_MAX = 3;
 const BYTES_S = 16000 * 2;
 const size = (frames: Buffer[]) => frames.reduce((n, b) => n + b.length, 0);
 
-type Judge = (said: string, lastSent: string) => Promise<Verdict>;
+type Judge = (said: string, lastSent: string) => Promise<Verdict>;  // throws a GateError with its reason in words
+type Report = (part: "voice" | "decision", reason: string, remember: boolean) => void;
 
 export function session(sock: any, provider: Provider, model: string,
-  { judge, log = console.log }: { judge?: Judge; log?: (line: string) => void } = {}) {
+  { judge, report = () => {}, log = console.log }: { judge?: Judge; report?: Report; log?: (line: string) => void } = {}) {
   let stream: Stream | null = null, opening: Promise<void> | null = null, ending = false, done = false;
   let heard = 0;                    // bytes of audio received
   let recent: Buffer[] = [];        // the last REPLAY_S seconds of it (for a new stream)
@@ -32,9 +37,11 @@ export function session(sock: any, provider: Provider, model: string,
   let options: Options = { model };
   let said = "", saidSince = 0, lastSent = "";  // words since the last turn_end or drop; when they began
   let asked = 0, hold: NodeJS.Timeout | undefined;  // asked: numbers the gate's questions (a newer one wins)
+  let late = 0;                                      // the gate's late answers in a row
   const verdicts: Record<string, number> = { send: 0, wait: 0, drop: 0, failed: 0 };
 
-  const send = (e: SttEvent | { type: "drop" }) => { if (sock.readyState === 1) sock.send(JSON.stringify(e)); };
+  const send = (e: { type: string }) => { if (sock.readyState === 1) sock.send(JSON.stringify(e)); };
+  const gated = !!judge;
 
   function release(how: "turn_end" | "drop") {  // what was said goes to the agent (turn_end) or is dropped
     clearTimeout(hold);
@@ -48,12 +55,23 @@ export function session(sock: any, provider: Provider, model: string,
     if (!judge || Date.now() - saidSince > MAX_HOLD_S * 1000) return release("turn_end");
     const n = ++asked, words = said;
     let verdict: Verdict;
-    try { verdict = await judge(words, lastSent); }
-    catch (e: any) { log(`voice: ${e.message}; sent without the gate`); verdict = "send"; verdicts.failed++; }
+    try { verdict = await judge(words, lastSent); late = 0; }
+    catch (e: any) { verdict = "send"; verdicts.failed++; gateFailed(e); }
     if (n !== asked || done) return;  // more was said meanwhile, or it ended: their next pause asks again
     verdicts[verdict]++;
     if (verdict !== "wait") return release(verdict === "send" ? "turn_end" : "drop");
     hold = setTimeout(() => release("turn_end"), HOLD_S * 1000);
+  }
+
+  function gateFailed(e: GateError & { reason: string }) {
+    log(`voice: decision model: ${e.message}; this pause sends`);
+    const refused = e.code === "auth" || e.code === "quota", slow = e.code === "late" && ++late >= LATE_MAX;
+    if (!refused && !slow) return;  // a one-off
+    judge = undefined;
+    report("decision", e.reason, refused);
+    send({ type: "warning", source: "decision", message: slow
+      ? "The decision model is too slow right now, so it's off until you next start the mic. Voice still works and sends at every pause."
+      : `The decision model is off: ${e.reason}. Voice still works and sends what you say at every pause.` });
   }
 
   function event(n: number, e: SttEvent) {
@@ -75,7 +93,12 @@ export function session(sock: any, provider: Provider, model: string,
       stream?.abort(); stream = null;
       return void open(true);
     }
-    if (e.type === "error") { send(e); return void end(); }
+    if (e.type === "error") {
+      const why = reason(provider.label, e);
+      report("voice", why, e.code === "auth" || e.code === "quota");
+      send({ ...e, reason: why });
+      return void end();
+    }
     send(e);
   }
 
@@ -103,7 +126,7 @@ export function session(sock: any, provider: Provider, model: string,
     clearTimeout(hold);
     done = true;
     log(`voice: ${(heard / BYTES_S).toFixed(1)} s of audio to ${model}${streams > 1 ? ` (${streams} streams)` : ""}`
-      + (judge ? `; gate: ${Object.entries(verdicts).map(([k, v]) => `${v} ${k}`).join(", ")}` : ""));
+      + (gated ? `; gate: ${Object.entries(verdicts).map(([k, v]) => `${v} ${k}`).join(", ")}` : ""));
     send({ type: "state", state: "off" });
     sock.close();
   }

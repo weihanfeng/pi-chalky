@@ -1,18 +1,17 @@
-// The gate: at each pause in speech, whether what was said since the last send is ready for the agent. A decision
-// model answers one question (a choice: send, wait or drop), so a pause mid-thought doesn't cost the agent a turn and
-// filler never reaches it. The session (../session.ts) asks it and keeps the safety rules (a time limit, send on
+// The gate (the "decision model" on the page): at each pause in speech, whether what was said since the last send is
+// ready for the agent. A decision model answers one question (a choice: send, wait or drop), so a pause mid-thought
+// doesn't cost the agent a turn and filler never reaches it. The session (../session.ts) asks it and keeps the safety rules (a time limit, send on
 // error). Gates differ only in where the question goes (endpoint, key, envelope), so each file here is that alone;
 // they all speak the System One API (TypeSafe's, which Cloudflare's Clef copies).
-// Setting: VOICE_GATE = clef-flash | clef | jev | off (the default: every pause sends), and each gate's own key.
+// Setting (../settings.ts): VOICE_GATE = clef-flash | clef | jev | off (the default: every pause sends), and each
+// gate's own key. A failure throws a GateError: its code says what kind (auth: key refused; quota: out of credit or
+// allowance; late: past TIMEOUT_MS; network, provider: likely a one-off), for the session to decide what to do.
+import { setting } from "../settings.ts";
 import clef from "./clef.ts";
 import jev from "./jev.ts";
+import { gateError, type Gate, type Verdict } from "./types.ts";
 
-export type Verdict = "send" | "wait" | "drop";
-
-export interface Gate {
-  problem(): string | null;                                  // what its settings lack, if anything
-  ask(body: object, signal: AbortSignal): Promise<any>;      // a System One request -> its answers
-}
+export { reason, type Gate, type GateError, type Verdict } from "./types.ts";
 
 export const gates: Record<string, Gate> = { "clef-flash": clef("clef-flash"), clef: clef("clef"), jev };
 
@@ -31,7 +30,7 @@ const QUESTION = {
 };
 
 export function configuredGate(): { name: string; gate?: Gate; problem?: string } {
-  const name = process.env.VOICE_GATE || "off";
+  const name = setting("VOICE_GATE") || "off";
   if (name === "off") return { name };
   const gate = gates[name];
   if (!gate) return { name, problem: `VOICE_GATE=${name}: no such gate (${Object.keys(gates).join(", ")}, off)` };
@@ -41,11 +40,17 @@ export function configuredGate(): { name: string; gate?: Gate; problem?: string 
 
 // The verdict on pending (said since the last send), with the last message sent for context. Throws on any failure.
 export async function decide(gate: Gate, pending: string, lastSent: string): Promise<Verdict> {
-  const answers = await gate.ask({ state: { pending_words: pending, last_sent_message: lastSent }, questions: { ready: QUESTION } },
-    AbortSignal.timeout(TIMEOUT_MS));
+  let answers;
+  try {
+    answers = await gate.ask({ state: { pending_words: pending, last_sent_message: lastSent }, questions: { ready: QUESTION } },
+      AbortSignal.timeout(TIMEOUT_MS));
+  } catch (e: any) {
+    if (e.name === "TimeoutError") throw gateError("late", `no answer within ${TIMEOUT_MS} ms`);
+    throw e.code ? e : gateError("network", e.message);
+  }
   const { choice, probabilities } = answers?.ready ?? {};
   if (choice === "send") return "send";
   if (choice === "drop" && probabilities.drop >= DROP_P) return "drop";
   if (choice === "drop" || choice === "wait") return "wait";
-  throw new Error(`gate: no answer (${JSON.stringify(answers).slice(0, 200)})`);
+  throw gateError("provider", `no answer (${JSON.stringify(answers).slice(0, 200)})`);
 }

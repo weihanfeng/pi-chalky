@@ -24,10 +24,19 @@ export interface Stream {
 }
 
 export interface Provider {
+  label: string;                                  // its name in messages to the user ("Deepgram")
   model: string;                                  // the default when STT_MODEL isn't set
   partials: boolean;                              // whether it sends partials (the page shows words as they come)
   problem(): string | null;                       // what its settings lack, if anything
   open(options: Options, emit: (e: SttEvent) => void): Promise<Stream>;  // rejects with an error event
+}
+
+// What an error means to the user, in words: "Deepgram didn't accept the API key"
+export function reason(label: string, e: Extract<SttEvent, { type: "error" }>) {
+  if (e.code === "auth") return `${label} didn't accept the API key`;
+  if (e.code === "quota") return `${label} says the account is out of credit or over its limit`;
+  if (e.code === "network") return `couldn't reach ${label}`;
+  return `${label} had a problem (${e.message})`;
 }
 
 export const fail = (code: Extract<SttEvent, { type: "error" }>["code"], message: string, retry = false): SttEvent =>

@@ -218,8 +218,8 @@ try {
   check((await req("PUT", "/app/data/notes", JSON.stringify({ a: 1 }))).body.saved === true, "PUT /app/data/<name>");
   check(!!(await waitFor((e) => e.type === "app_data" && e.app === "notes", 3000, mark)), "event app_data");
   check((await get("/app/data/notes")).body.a === 1 && (await get("/app/data/nothing")).body && (await req("PUT", "/app/data/bad%20name", "{}")).status === 400, "GET it back; {} for none; bad names refused");
-  check((await get("/app/agents.js")).status === 200 && (await get("/voice/voice.js")).status === 200 && (await get("/voice/mic.js")).status === 200,
-    "/app/agents.js, /voice/voice.js and /voice/mic.js");
+  check((await get("/app/agents.js")).status === 200 && (await get("/voice/voice.js")).status === 200 && (await get("/voice/mic.js")).status === 200
+    && (await get("/voice/settings.js")).status === 200, "/app/agents.js and voice's browser files");
 
   section("model, mcp, commands, voice, version, screen");
   check((await get("/model/on")).status === 204 && Array.isArray((await get("/model/logins")).body.providers) && typeof (await get("/model/ready")).body.ready === "boolean", "/model/on, /model/logins, /model/ready");
@@ -250,6 +250,21 @@ try {
   const closed = (p) => new Promise((done) => { const s = new WebSocket(`ws://127.0.0.1:${PORT}${p}`);
     s.on("close", (code) => done(code)); s.on("error", () => done("refused")); });
   check(await closed("/voice/listen") === 1008, "WS /voice/listen closes without a provider (an extension's WebSocket path)");
+  const vs = (await get("/voice/settings")).body;
+  check(vs.values?.STT_PROVIDER?.from === "env" && vs.values.STT_PROVIDER.value === "browser" && !("value" in (vs.values.DEEPGRAM_API_KEY ?? {})),
+    "/voice/settings: each setting and where it comes from; never a key's value", JSON.stringify(vs.values?.STT_PROVIDER));
+  mark = events.length;
+  send({ type: "voice_save", changes: { STT_PROVIDER: "deepgram", DEEPGRAM_API_KEY: "test-key" } });
+  check((await waitFor((e) => e.type === "voice", 3000, mark))?.step === "saved", "voice_save saves (event voice: saved)");
+  const saved = (await get("/voice/settings")).body.values;
+  check(saved.STT_PROVIDER.from === "saved" && saved.DEEPGRAM_API_KEY.from === "saved" && !("value" in saved.DEEPGRAM_API_KEY),
+    "saved settings win over the environment; the key stays on the server", JSON.stringify(saved.DEEPGRAM_API_KEY));
+  check((await get("/voice/config")).body.mode === "stream", "/voice/config follows the save, no restart");
+  check(fs.existsSync(path.join(HOME, "data/voice.json")) && (fs.statSync(path.join(HOME, "data/voice.json")).mode & 0o777) === 0o600,
+    "kept in data/voice.json, readable by this user only");
+  send({ type: "voice_save", changes: { STT_PROVIDER: null, DEEPGRAM_API_KEY: null } });
+  await waitFor((e) => e.type === "voice", 3000, events.length);
+  check((await get("/voice/config")).body.mode === "browser", "removing them: back to the environment's");
   check(await closed("/nothing") === "refused", "a WebSocket at a path nobody serves is refused");
   const versions = (await get("/versions")).body;
   check(Array.isArray(versions) && versions.length >= 1 && !versions.some((v) => /^Started with/.test(v.message)), "GET /versions (the user's versions, not the release they started from)");

@@ -16,12 +16,16 @@
 //       {type: "turn_end"}             a pause: the finals since the last turn_end or drop are one thought
 //       {type: "drop"}                 a pause where those finals were only filler (the server's gate): ignore them
 //       {type: "level", level}         the mic's loudness, 0 to 1, 20 times a second (to show it's listening)
-//       {type: "error", code, message} code: auth, quota, network, audio or provider; off follows
+//       {type: "warning", source, message}   something doesn't work, but voice goes on (to show the user): source
+//                                      "voice" (the server's speech to text failed: now the browser's recognition) or
+//                                      "decision" (the decision model is off: every pause sends)
+//       {type: "error", code, message} voice can't go on; code: auth, quota, network, audio or provider; off follows
 //   session.stop()                    the last words still come, then state off
 // One listens at a time: start or listen stops the one before.
 // "stream" (the server has a speech-to-text provider: the voice extension's index.ts): the mic goes to
 // /voice/listen as it's heard. "browser": the browser's own speech recognition (Chrome, Edge, Safari; audio goes to
-// their vendor).
+// their vendor). When the server's provider fails (a refused key, say), at the start or part-way, listening carries
+// on with the browser's, with a warning; only a browser without one (Firefox) stops.
 const shot = new URLSearchParams(window.top.location.search).has("shot");  // a screenshot: don't listen
 let mode = null, current = null;
 
@@ -33,7 +37,8 @@ async function listen({ language = "", keyterms = [], onEvent = () => {} } = {})
   let mic;
   try { mic = await openMic(); }
   catch (e) { onEvent({ type: "error", code: "audio", message: "microphone: " + e.message }); onEvent({ type: "state", state: "off" }); return null; }
-  current = mode === "stream" ? stream(mic, language, keyterms, onEvent) : browser(mic, language, onEvent);
+  for (const message of config.warnings ?? []) onEvent({ type: "warning", source: "decision", message });
+  current = mode === "stream" ? stream(mic, language, keyterms, onEvent) : browser(mic, language, onEvent, config.fallback);
   return current;
 }
 
@@ -75,13 +80,21 @@ function stream(mic, language, keyterms, onEvent) {
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/voice/listen");
   ws.binaryType = "arraybuffer";
   const early = [];  // audio while it connects
-  let off = false;
+  let off = false, heard = false, instead = null;  // heard: it was listening; instead: the browser's, once this failed
   const end = () => {
     if (off) return;
     off = true;
     mic.close();
     if (current === session) current = null;
     onEvent({ type: "state", state: "off" });
+  };
+  const fallBack = (why) => {  // the same mic and the same listener, on the browser's recognition from here on
+    off = true;
+    ws.onclose = ws.onmessage = null;
+    ws.close();
+    mode = "browser";
+    instead = browser(mic, language, onEvent, why, heard);
+    if (current === session) current = instead;
   };
   mic.onFrame = ({ pcm, level }) => {
     onEvent({ type: "level", level });
@@ -93,14 +106,14 @@ function stream(mic, language, keyterms, onEvent) {
   };
   ws.onmessage = (e) => {
     const ev = JSON.parse(e.data);
-    if (ev.type === "state" && ev.state === "off") end(); else onEvent(ev);
+    if (ev.type === "state" && ev.state === "listening") heard = true;
+    if (ev.type === "error" && ev.reason) fallBack(ev.reason);
+    else if (ev.type === "state" && ev.state === "off") end(); else onEvent(ev);
   };
-  ws.onclose = (e) => {
-    if (!off) onEvent({ type: "error", code: "network", message: `connection closed${e.reason ? `: ${e.reason}` : ""}` });
-    end();
-  };
+  ws.onclose = (e) => { if (!off) fallBack(e.reason || "couldn't reach Chalky's voice service"); };
   const session = {
     stop() {
+      if (instead) return instead.stop();
       mic.close();  // the server finishes what it heard, then says off
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "stop" })); else { ws.close(); end(); }
     },
@@ -109,15 +122,21 @@ function stream(mic, language, keyterms, onEvent) {
 }
 
 // ---------- browser: its speech recognition, restarted when it ends by itself ----------
-// Each of its final results comes at a pause, so each is also a turn_end.
-function browser(mic, language, onEvent) {
+// Each of its final results comes at a pause, so each is also a turn_end. why: the server's provider is set up but
+// failed (in words: "Deepgram didn't accept the API key"); midway: it failed after it had started listening.
+function browser(mic, language, onEvent, why = "", midway = false) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
     mic.close();
-    onEvent({ type: "error", code: "provider", message: "no speech recognition in this browser, and no speech-to-text provider on the server" });
+    onEvent({ type: "error", code: "provider", message: why
+      ? `Voice ${midway ? "stopped" : "can't start"}: ${why}, and this browser has no speech recognition of its own. `
+        + "Fix it in /voice, or use Chrome, Edge or Safari."
+      : "This browser has no speech recognition of its own. Set up a voice service in /voice, or use Chrome, Edge or Safari." });
     onEvent({ type: "state", state: "off" });
     return null;
   }
+  if (why) onEvent({ type: "warning", source: "voice",
+    message: `${why[0].toUpperCase()}${why.slice(1)}, so voice is using your browser's speech recognition instead.` });
   const rec = new SR();
   let on = true, running = false, round = 0;  // round: it numbers results afresh after each restart
   rec.continuous = true;
@@ -135,7 +154,8 @@ function browser(mic, language, onEvent) {
   rec.onspeechstart = () => onEvent({ type: "state", state: "speech" });
   rec.onerror = (e) => {
     if (e.error === "no-speech" || e.error === "aborted") return;
-    onEvent({ type: "error", code: e.error === "not-allowed" ? "auth" : e.error === "network" ? "network" : "provider", message: e.error });
+    onEvent(e.error === "not-allowed" ? { type: "error", code: "audio", message: "microphone: permission denied" }
+      : { type: "error", code: e.error === "network" ? "network" : "provider", message: `The browser's speech recognition stopped (${e.error}).` });
     session.stop();
   };
   const end = () => {
@@ -156,7 +176,7 @@ function browser(mic, language, onEvent) {
     },
   };
   run();
-  onEvent({ type: "state", state: "listening" });
+  if (!midway) onEvent({ type: "state", state: "listening" });
   return session;
 }
 

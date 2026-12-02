@@ -31,7 +31,7 @@ function socket() {
 // a provider that does what the test tells it: streams[i] is the i-th stream opened ({emit, got: bytes, finished})
 function fake({ refuse } = {}) {
   const streams = [];
-  return { streams, provider: { model: "fake", partials: true, problem: () => null,
+  return { streams, provider: { label: "Fakegram", model: "fake", partials: true, problem: () => null,
     async open(_options, emit) {
       await sleep(5);
       if (refuse) throw refuse;
@@ -94,10 +94,13 @@ section("session");
 }
 {
   const { provider } = fake({ refuse: { type: "error", code: "auth", message: "deepgram: 401", retry: false } }), sock = socket();
-  session(sock, provider, "fake", { log: quiet });
+  const reports = [];
+  session(sock, provider, "fake", { log: quiet, report: (...r) => reports.push(r) });
   sock.say({ type: "start" });
   await sleep(20);
   check(types(sock) === "error off" && sock.sent[0].code === "auth" && sock.closed, "a refused key: auth error, off", types(sock));
+  check(sock.sent[0].reason === "Fakegram didn't accept the API key", "the error says what it means, in words", sock.sent[0].reason);
+  check(reports[0]?.[0] === "voice" && reports[0][2] === true, "a refused key is reported, to remember", JSON.stringify(reports));
 }
 
 section("session with a gate");
@@ -151,6 +154,38 @@ section("session with a gate");
   await sleep(5200);
   check(sock.sent.at(-1).type === "turn_end", "5 s of quiet after a wait: sent anyway", types(sock));
 }
+{
+  // a refused key: one warning, and the gate isn't asked again this session
+  const { streams, provider } = fake(), sock = socket(), reports = [];
+  let calls = 0;
+  const judge = async () => { calls++; throw Object.assign(new Error("clef-flash: 401"), { code: "auth", reason: "Cloudflare didn't accept the account ID or API token" }); };
+  session(sock, provider, "fake", { judge, log: quiet, report: (...r) => reports.push(r) });
+  sock.say({ type: "start" });
+  await sleep(20);
+  for (let i = 0; i < 3; i++) { streams[0].emit({ type: "final", seg: String(i), text: `words ${i}`, start: i, end: i + 0.5 }); streams[0].emit({ type: "turn_end" }); await sleep(5); }
+  const warnings = sock.sent.filter((e) => e.type === "warning");
+  check(calls === 1 && warnings.length === 1 && warnings[0].source === "decision", "a refused gate key: one warning, not asked again", `${calls} calls, ${warnings.length} warnings`);
+  check(warnings[0]?.message === "The decision model is off: Cloudflare didn't accept the account ID or API token. Voice still works and sends what you say at every pause.",
+    "the warning says what happened and that voice goes on", warnings[0]?.message);
+  check(sock.sent.filter((e) => e.type === "turn_end").length === 3, "every pause still sends");
+  check(reports.length === 1 && reports[0][0] === "decision" && reports[0][2] === true, "reported, to remember", JSON.stringify(reports));
+}
+{
+  // late answers: a one-off just sends; three in a row turn it off for the session (not remembered)
+  const { streams, provider } = fake(), sock = socket(), reports = [];
+  let calls = 0;
+  const judge = async () => { calls++; throw Object.assign(new Error("no answer within 1000 ms"), { code: "late", reason: "it's answering too slowly right now" }); };
+  session(sock, provider, "fake", { judge, log: quiet, report: (...r) => reports.push(r) });
+  sock.say({ type: "start" });
+  await sleep(20);
+  const pause = async (i) => { streams[0].emit({ type: "final", seg: String(i), text: `w${i}`, start: i, end: i + 0.5 }); streams[0].emit({ type: "turn_end" }); await sleep(5); };
+  await pause(0);
+  check(!sock.sent.some((e) => e.type === "warning") && sock.sent.at(-1).type === "turn_end", "one late answer: sent, no warning");
+  await pause(1); await pause(2); await pause(3);
+  const warnings = sock.sent.filter((e) => e.type === "warning");
+  check(calls === 3 && warnings.length === 1 && /too slow/.test(warnings[0].message) && reports[0]?.[2] === false,
+    "three late in a row: off for the session, with a warning, not remembered", `${calls} calls; ${warnings[0]?.message}`);
+}
 
 // ---- real gates: phrases whose verdict isn't in doubt ----
 for (const [name, gate] of Object.entries(gates)) {
@@ -200,6 +235,27 @@ for (const [name, provider] of Object.entries(providers)) {
   check(turn > 0 && turn < events.findLastIndex((e) => e.type === "final"), "a turn_end at the pause, before the last words",
     events.map((e) => e.type[0]).join(""));
   check(events.every((e) => ["state", "partial", "final", "turn_end", "error"].includes(e.type)), "only the shared events");
+}
+
+section("settings: /voice's, else the environment");
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chalky-voice-settings-"));
+  globalThis.chalky = { data: dir, shared: new Map() };  // as the host: where it saves
+  const { setting, source, save, problems } = await import("../agent/extensions/voice/settings.ts");
+  process.env.STT_MODEL = "from-env";
+  check(setting("STT_MODEL") === "from-env" && source("STT_MODEL") === "env", "nothing saved: the environment's");
+  problems().set("voice", { text: "x", at: 0, remember: true });
+  save({ STT_MODEL: "saved-one", DEEPGRAM_API_KEY: "k" });
+  check(setting("STT_MODEL") === "saved-one" && source("STT_MODEL") === "saved", "saved wins over the environment");
+  check((fs.statSync(path.join(dir, "voice.json")).mode & 0o777) === 0o600, "saved readable by this user only");
+  check(problems().size === 0, "a save forgets the problems seen (worth trying again)");
+  save({ STT_MODEL: null });
+  check(setting("STT_MODEL") === "from-env" && setting("DEEPGRAM_API_KEY") === "k", "null forgets the saved one: back to the environment's");
+  let refused = false;
+  try { save({ PATH: "/bin" }); } catch { refused = true; }
+  check(refused, "only voice settings can be saved");
+  delete process.env.STT_MODEL; delete globalThis.chalky;
+  fs.rmSync(dir, { recursive: true });
 }
 
 console.log(`\n${passed} ok, ${failed} failed`);

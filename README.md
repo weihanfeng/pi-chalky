@@ -120,6 +120,7 @@ Type these in the page's message box.
 |---|---|
 | `/login`, `/logout` | Sign in to a model provider, or add an endpoint with an API key |
 | `/model` | Choose the model, for all agents or one |
+| `/voice` | Set up voice (the mic beside send) and the decision model, with their keys |
 | `/mcp` | Turn MCP servers, and each of their tools, on or off |
 | `/new` | Start a new conversation with the agent |
 | `/compact` | Shorten the conversation so far, to free up context |
@@ -197,6 +198,7 @@ Set these in the environment before starting `chalky`. All are optional.
 | `MAX_STEPS` | `30` | Most model calls an agent makes for one message before it stops |
 | `TEAM_MAX_AGENTS` | `8` | Most agents working at once |
 | `HISTORY_KEEP_DAYS` | `7` | How long undo and redo steps are kept |
+| `STT_PROVIDER` … `TYPESAFE_API_KEY` | | The voice settings below can also be set on the page with `/voice` (saved in `data/voice.json`); what's saved there wins |
 | `STT_PROVIDER` | `browser` | Speech to text for the microphone: `deepgram` (streams, words show as you speak), `openai-batch` (any OpenAI-style `/audio/transcriptions` endpoint, a piece at each pause) or `browser` (the browser's own) |
 | `STT_MODEL` | per provider | The provider's model (`nova-3` for Deepgram, `whisper-1` for `openai-batch`) |
 | `DEEPGRAM_API_KEY` | | The key for `deepgram` |

@@ -1,27 +1,29 @@
 // Deepgram's streaming speech to text (wss://api.deepgram.com/v1/listen; models nova-3, nova-2, ...).
-// Settings: DEEPGRAM_API_KEY (or STT_API_KEY), STT_MODEL (default nova-3), STT_BASE_URL (another host, e.g. one's own
-// Deepgram; default wss://api.deepgram.com/v1).
+// Settings (../settings.ts): DEEPGRAM_API_KEY, STT_MODEL (default nova-3), DEEPGRAM_BASE_URL (another host, e.g.
+// one's own Deepgram; default wss://api.deepgram.com/v1).
 // Its messages, as events: Results with is_final false -> partial, true -> final (segments keyed by their start
 // time: a partial and the final that settles it share it); UtteranceEnd (a second without words) -> turn_end;
 // SpeechStarted -> state speech. Empty results (silence) are dropped.
 import WebSocket from "ws";
+import { setting } from "../settings.ts";
 import { fail, type Provider, type SttEvent } from "./types.ts";
 
 const KEEP_ALIVE_MS = 5000;  // Deepgram closes a stream after 10 s without audio; the page may pause sending
 
-const key = () => process.env.DEEPGRAM_API_KEY || process.env.STT_API_KEY;
+const key = () => setting("DEEPGRAM_API_KEY");
 
 const provider: Provider = {
+  label: "Deepgram",
   model: "nova-3",
   partials: true,
-  problem: () => key() ? null : "STT_PROVIDER=deepgram needs DEEPGRAM_API_KEY",
+  problem: () => key() ? null : "Deepgram needs an API key",
 
   open({ model, language, keyterms = [] }, emit) {
     const query = new URLSearchParams({ model, encoding: "linear16", sample_rate: "16000", channels: "1",
       interim_results: "true", smart_format: "true", vad_events: "true", endpointing: "300", utterance_end_ms: "1000" });
     if (language) query.set("language", language);
     for (const term of keyterms) query.append(model.startsWith("nova-3") ? "keyterm" : "keywords", term);
-    const base = (process.env.STT_BASE_URL || "wss://api.deepgram.com/v1").replace(/\/$/, "");
+    const base = (setting("DEEPGRAM_BASE_URL") || "wss://api.deepgram.com/v1").replace(/\/$/, "");
     const ws = new WebSocket(`${base}/listen?${query}`, { headers: { authorization: `Token ${key()}` } });
     let opened = false, finishing = false, wrote = Date.now(), timer: NodeJS.Timeout | undefined;
 
