@@ -21,3 +21,6 @@ node_modules/
 
 # Our working notes: local only, never on GitHub or npm
 NOTES.md
+
+# Local settings and keys (node --env-file=.env server.ts): never commit
+.env

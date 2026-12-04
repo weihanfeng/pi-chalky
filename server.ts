@@ -1,7 +1,8 @@
 // Host: the fixed core under the agents. Everything else, the page included, is a pi extension in
 // agent/extensions/<name>/ (agents can change those; this file they can't). This file only:
 //   - lays out the four places (agent/, built/, data/, workspace/) and moves an older layout into them once;
-//   - runs the web server: its WebSocket /ws, /built/ (what the agents made), and every route extensions add;
+//   - runs the web server: its WebSocket /ws, /built/ (what the agents made), and every route (and WebSocket path)
+//     extensions add;
 //   - keeps one pi AgentSession per agent (session name = agent name; saved under data/sessions/<agent>);
 //   - keeps the rule for the version history (host.history) and serves /recover, going back to a working version
 //     when an agent broke the page (the safety net);
@@ -123,12 +124,15 @@ const host = {
   isAgentPart,                                      // isAgentPart(path in agent/): whether it is part of an agent
   agents: new Map<string, Agent>(),
   routes: new Map<string, (req: http.IncomingMessage, res: http.ServerResponse) => void>(),  // path -> handler (a path ending in /: also every path under it)
+  wsRoutes: new Map<string, (sock: any, req: http.IncomingMessage) => void>(),  // path -> handler of each WebSocket opened there
   pageHandlers: new Map<string, (msg: any) => void>(),  // one per extension (not per agent): key -> handler
   eventHandlers: new Map<string, (agent: string, ev: any) => void>(),  // every pi event of every agent (session.subscribe:
                                                     // also what pi.on misses, e.g. a message filed while idle); key -> handler
   connectHandlers: new Map<string, (send: (type: string, data: object) => void) => void>(),  // a page opened: what it gets first
   shared: new Map<string, any>(),                   // state extensions share across agents (e.g. the cards)
   reloadAfterTurn: new Map<string, boolean>(),      // agents whose extensions load again when their turn ends -> quiet
+  reloadAllAfterTurn: new Set<string>(),            // agents whose turn end reloads everyone (the reload tool)
+  reloading: Promise.resolve(),                     // reloads one at a time (two turns can end together)
   api: {} as Record<string, any>,                   // services extensions offer by name (e.g. team); the newest load wins
   file,                                             // file(res, path): send a file (type from its extension; 404 if none)
 
@@ -169,6 +173,7 @@ const host = {
       emit("error", { agent: name, text: String(e) });
       return `(error: ${e})`;
     } finally {
+      if (host.reloadAllAfterTurn.delete(name)) await host.reloadAll();
       const quiet = host.reloadAfterTurn.get(name);
       if (host.reloadAfterTurn.delete(name)) await host.reloadAgent(name, quiet);
     }
@@ -184,11 +189,25 @@ const host = {
 
   // load an agent's extensions, skills and prompt again (pi's reload; the conversation stays). quiet: no
   // "extensions reloaded" note on the page (errors still show)
-  async reloadAgent(name: string, quiet = false) {
-    const a = host.agents.get(name)!;
-    await a.session.reload();
-    for (const e of a.session.resourceLoader.getExtensions().errors) emit("error", { agent: name, text: `extension ${e.path}: ${e.error}` });
-    if (!quiet) emit("error", { agent: name, text: "extensions reloaded" });  // shown as a note on the page
+  reloadAgent(name: string, quiet = false) {
+    const run = host.reloading.then(async () => {
+      const a = host.agents.get(name);
+      if (!a) return;
+      await a.session.reload();
+      for (const e of a.session.resourceLoader.getExtensions().errors) emit("error", { agent: name, text: `extension ${e.path}: ${e.error}` });
+      if (!quiet) emit("error", { agent: name, text: "extensions reloaded" });  // shown as a note on the page
+    });
+    host.reloading = run.catch(() => {});
+    return run;
+  },
+
+  // every agent loads the same extensions, so they all load again together and none runs older code: idle ones
+  // now, busy ones when their turn ends (a reload mid-turn would swap the tools under the model)
+  async reloadAll(quiet = false) {
+    for (const a of host.agents.values()) {
+      if (a.session.isStreaming) host.reloadAfterTurn.set(a.name, quiet && (host.reloadAfterTurn.get(a.name) ?? true));
+      else { host.reloadAfterTurn.delete(a.name); await host.reloadAgent(a.name, quiet); }
+    }
   },
 
   // fresh: a new session file (an empty memory); the old files stay, and the page still shows them
@@ -255,7 +274,7 @@ const text = (content: any) => typeof content === "string" ? content
 
 const emit = (type: string, data: object) => host.broadcast(type, data);
 
-// ---- web server: /ws, and the routes extensions add ----
+// ---- web server: /ws, and the routes (and WebSocket paths) extensions add ----
 const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
   ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
 function file(res: http.ServerResponse, p: string) {
@@ -479,7 +498,7 @@ async function recover(sha: string, res: http.ServerResponse) {
     try { fs.rmdirSync(path.join(HOME, d)); } catch { break; }
   }
   await git.commit({ ...REPO, message: `recover to ${subject}`, author });
-  for (const name of host.agents.keys()) await host.reloadAgent(name);
+  await host.reloadAll();
   if (files.includes("built/card.json")) { host.shared.get("card")?.load?.(); host.api.history?.add("user", `recovered to ${subject}`); }
   for (const name of host.agents.keys())
     host.api.team?.fyi("system", name, `The user recovered ${AGENT} and ${BUILT} to version ${subject} (the page was broken). `
@@ -504,13 +523,22 @@ const server = http.createServer((req, res) => {
   res.writeHead(404).end();
 });
 
-new WebSocketServer({ server, path: "/ws" }).on("connection", (sock) => {
+// WebSockets: /ws (the page's), else an extension's path (host.wsRoutes); any other path is refused
+const wss = new WebSocketServer({ noServer: true });
+server.on("upgrade", (req, socket, head) => {
+  const url = new URL(req.url!, "http://x").pathname;
+  const handler = url === "/ws" ? pageSocket : host.wsRoutes.get(url);
+  if (!handler) return void socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+  wss.handleUpgrade(req, socket, head, (sock) => handler(sock, req));
+});
+
+function pageSocket(sock: any) {
   const send = (type: string, data: object) => sock.send(JSON.stringify({ type, ...data }));
   send("status", { agents: host.status() });
   for (const [key, fn] of host.connectHandlers) try { fn(send); } catch (e) { console.error(`connect handler ${key}:`, e); }
   sockets.add(sock);
   sock.on("close", () => sockets.delete(sock));
-  sock.on("message", async (raw) => {
+  sock.on("message", async (raw: Buffer) => {
     const data = JSON.parse(String(raw));
     const kind = data.type ?? "chat";
     if (kind === "chat") host.send("user", data.to === "main" || !host.agents.has(data.to) ? "agent1" : data.to, data.text);
@@ -520,7 +548,7 @@ new WebSocketServer({ server, path: "/ws" }).on("connection", (sock) => {
       emit("stopped", { agent: "all" });
     } else for (const fn of host.pageHandlers.values()) await fn(data);
   });
-});
+}
 
 // agent1, then every agent saved by an earlier run (their conversations come back from their session files)
 await host.createAgent("agent1", "the user's main agent");

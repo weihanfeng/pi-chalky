@@ -32,5 +32,5 @@ the page, found by itself) and skills/. The page itself is the page extension; t
 pi's settings (e.g. compaction) are {agent}/settings.json (pi's docs/settings.md). Extensions reach
 shared state and the web server through globalThis.chalky: the host, the fixed core under them (don't edit it).
 Read pi's extension docs (<paths>) before writing or changing an extension. After editing, call the reload tool:
-your extensions load again when your turn ends, and your conversation is kept. A changed page or browser.js shows
+when your turn ends, every agent's extensions load again (conversations are kept). A changed page or browser.js shows
 when the page reloads, after your turn.

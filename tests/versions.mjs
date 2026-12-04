@@ -31,6 +31,7 @@ const read = (p) => fs.existsSync(p) ? fs.readFileSync(p, "utf8") : null;
 // ---- the fake model
 const served = [];  // final replies sent: {plan id}
 const model = http.createServer((req, res) => {
+  if (req.method === "GET") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "default" }] }));
   let body = "";
   req.on("data", (c) => body += c);
   req.on("end", async () => {
@@ -78,9 +79,9 @@ for (let i = 0; i < 120 && !/chalky \(pi\) on/.test(read(LOG)); i++) await sleep
 if (!/chalky \(pi\) on/.test(read(LOG))) { console.error(read(LOG)); process.exit(1); }
 
 // ---- talking to it as the page does
-const events = [];
+const events = [], notes = [];
 const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
-ws.on("message", (raw) => { const e = JSON.parse(String(raw)); if (e.type === "version") events.push(e); });
+ws.on("message", (raw) => { const e = JSON.parse(String(raw)); if (e.type === "version") events.push(e); if (e.type === "error") notes.push(e); });
 await new Promise((r) => ws.on("open", r));
 const page = (data) => ws.send(JSON.stringify(data));
 let plans = 0;
@@ -240,9 +241,13 @@ eq(await full(), "showed c2\n\nplease add a second card for the trip", "a card: 
 eq(e?.message, "showed c2", "the page's event carries the label only");
 await turn("agent1", "make an app", [[write("built/apps/planner/index.html", "<p>plan</p>"), write("built/apps/planner/app.js", "1")]]);
 eq((await top()).message, "new app planner", "an app's files: one thing");
+const noted = notes.length;
 await turn("agent1", "calmer notes", [[bash("echo '// calmer' >> agent/extensions/note/browser.js && echo calm >> agent/skills/design/SKILL.md")],
   [{ name: "reload", args: { reason: "notes look calmer" } }]]);
 eq((await top()).message, "changed extension note; changed skill design: notes look calmer", "an extension and a skill, then the reload reason");
+for (let i = 0; i < 60 && notes.slice(noted).filter((n) => /extensions reloaded/.test(n.text)).length < 2; i++) await sleep(50);
+eq([...new Set(notes.slice(noted).filter((n) => /extensions reloaded/.test(n.text)).map((n) => n.agent))].sort(), ["agent1", "agent2"],
+  "one agent's reload reloads every agent");
 await turn("agent1", "edit the app", [[bash("echo 2 > built/apps/planner/app.js && rm built/apps/planner/index.html")]]);
 eq((await top()).message, "changed app planner", "a thing with a file changed and one removed: changed");
 await turn("agent1", "drop the app", [[bash("rm -r built/apps/planner")]]);

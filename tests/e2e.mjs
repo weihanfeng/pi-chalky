@@ -50,7 +50,9 @@ fs.writeFileSync(path.join(HOME, "data/card.json"), JSON.stringify({ form: { nam
 fs.writeFileSync(path.join(HOME, "built/board.json"), JSON.stringify({ last: 2, boards: [1, 2] }));
 
 // ---- the server, and a WebSocket like the page's ----
-const server = spawn(process.execPath, [path.join(ROOT, "server.ts")], { env: { ...process.env, CHALKY_HOME: HOME, PORT: String(PORT) }, stdio: ["ignore", "pipe", "pipe"] });
+const server = spawn(process.execPath, [path.join(ROOT, "server.ts")], { env: { ...process.env, CHALKY_HOME: HOME, PORT: String(PORT),
+  STT_PROVIDER: "browser",  // tests/voice.mjs tests the providers
+  ...(!MODEL && { MODEL_BASE_URL: "http://127.0.0.1:9/v1", MODEL_API_KEY: "test" }) }, stdio: ["ignore", "pipe", "pipe"] });
 let log = "";
 server.stdout.on("data", (d) => (log += d)); server.stderr.on("data", (d) => (log += d));
 server.on("exit", (code, signal) => (log += `\n[server exited: code ${code}, signal ${signal}]`));
@@ -90,7 +92,7 @@ try {
   check(["agent", "built", "data", "workspace"].every((d) => fs.existsSync(path.join(HOME, d))), "the four folders");
   check(!fs.existsSync(path.join(HOME, "agent/ui")) && !fs.existsSync(path.join(HOME, "agent/auth.json.copy")), "agent/ holds only agent parts");
   const scripts = (await get("/page/scripts")).body;
-  check(Array.isArray(scripts) && scripts.length === 14, "every extension's browser part is listed", JSON.stringify(scripts));
+  check(Array.isArray(scripts) && scripts.length === 15, "every extension's browser part is listed", JSON.stringify(scripts));
   check(!/extension .* failed|uncaught/.test(log), "no extension failed to load", log.slice(-400));
   check((await get("/recover")).status === 200, "/recover answers");
 
@@ -216,7 +218,8 @@ try {
   check((await req("PUT", "/app/data/notes", JSON.stringify({ a: 1 }))).body.saved === true, "PUT /app/data/<name>");
   check(!!(await waitFor((e) => e.type === "app_data" && e.app === "notes", 3000, mark)), "event app_data");
   check((await get("/app/data/notes")).body.a === 1 && (await get("/app/data/nothing")).body && (await req("PUT", "/app/data/bad%20name", "{}")).status === 400, "GET it back; {} for none; bad names refused");
-  check((await get("/app/agents.js")).status === 200 && (await get("/voice/voice.js")).status === 200, "/app/agents.js and /voice/voice.js");
+  check((await get("/app/agents.js")).status === 200 && (await get("/voice/voice.js")).status === 200 && (await get("/voice/mic.js")).status === 200
+    && (await get("/voice/settings.js")).status === 200, "/app/agents.js and voice's browser files");
 
   section("model, mcp, commands, voice, version, screen");
   check((await get("/model/on")).status === 204 && Array.isArray((await get("/model/logins")).body.providers) && typeof (await get("/model/ready")).body.ready === "boolean", "/model/on, /model/logins, /model/ready");
@@ -243,10 +246,28 @@ try {
   send({ type: "command", agent: "agent1", text: "/thinking" });
   const th = await waitFor((e) => e.type === "command", 5000, mark);
   check(/thinking/.test(th?.text ?? ""), "the /thinking command answers", JSON.stringify(th));
-  check((await get("/voice/config")).body.api === false, "/voice/config (no speech-to-text API set)");
-  check((await req("POST", "/voice/transcribe", "x")).status >= 400, "/voice/transcribe refuses without an API");
+  check((await get("/voice/config")).body.mode === "browser", "/voice/config (no speech-to-text provider: the browser's)");
+  const closed = (p) => new Promise((done) => { const s = new WebSocket(`ws://127.0.0.1:${PORT}${p}`);
+    s.on("close", (code) => done(code)); s.on("error", () => done("refused")); });
+  check(await closed("/voice/listen") === 1008, "WS /voice/listen closes without a provider (an extension's WebSocket path)");
+  const vs = (await get("/voice/settings")).body;
+  check(vs.values?.STT_PROVIDER?.from === "env" && vs.values.STT_PROVIDER.value === "browser" && !("value" in (vs.values.DEEPGRAM_API_KEY ?? {})),
+    "/voice/settings: each setting and where it comes from; never a key's value", JSON.stringify(vs.values?.STT_PROVIDER));
+  mark = events.length;
+  send({ type: "voice_save", changes: { STT_PROVIDER: "deepgram", DEEPGRAM_API_KEY: "test-key" } });
+  check((await waitFor((e) => e.type === "voice", 3000, mark))?.step === "saved", "voice_save saves (event voice: saved)");
+  const saved = (await get("/voice/settings")).body.values;
+  check(saved.STT_PROVIDER.from === "saved" && saved.DEEPGRAM_API_KEY.from === "saved" && !("value" in saved.DEEPGRAM_API_KEY),
+    "saved settings win over the environment; the key stays on the server", JSON.stringify(saved.DEEPGRAM_API_KEY));
+  check((await get("/voice/config")).body.mode === "stream", "/voice/config follows the save, no restart");
+  check(fs.existsSync(path.join(HOME, "data/voice.json")) && (fs.statSync(path.join(HOME, "data/voice.json")).mode & 0o777) === 0o600,
+    "kept in data/voice.json, readable by this user only");
+  send({ type: "voice_save", changes: { STT_PROVIDER: null, DEEPGRAM_API_KEY: null } });
+  await waitFor((e) => e.type === "voice", 3000, events.length);
+  check((await get("/voice/config")).body.mode === "browser", "removing them: back to the environment's");
+  check(await closed("/nothing") === "refused", "a WebSocket at a path nobody serves is refused");
   const versions = (await get("/versions")).body;
-  check(Array.isArray(versions) && versions.length >= 1 && versions.at(-1).message === "original", "GET /versions (the history began as original)");
+  check(Array.isArray(versions) && versions.length >= 1 && !versions.some((v) => /^Started with/.test(v.message)), "GET /versions (the user's versions, not the release they started from)");
   const put = (await req("PUT", `/versions/${versions[0].sha}/shot`, PNG)).body;  // saved: false when the page took it first
   check(typeof put.saved === "boolean" && (await get(`/versions/${versions[0].short}/shot`)).status === 200, "a version's picture: PUT (first page wins), GET");
   const shot = await req("POST", "/screen/shot", PNG);

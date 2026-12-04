@@ -31,7 +31,8 @@ const INBOX_CAP = 50;          // items waiting for one agent
 const REQUESTS_PER_MINUTE = 20;   // per sender
 
 type Waiter = { resolve: (answer: string) => void } | null;
-type Item = { kind: string; sender: string; text: string; chain: string[]; ts: number; waiter: Waiter; images?: string[] };
+type Item = { kind: string; sender: string; text: string; chain: string[]; ts: number; waiter: Waiter; images?: string[];
+  spoken?: boolean };  // spoken: the user's speech (the voice extension), which later speech can join while it waits
 
 if (!host.shared.has("team"))
   host.shared.set("team", { inbox: {}, running: new Set(), chain: {}, waiting: {}, doing: {}, sent: 0, recent: {},
@@ -142,6 +143,15 @@ const api = {
   send(sender: string, to: string, text: string, request = false, images?: string[]) {
     if (sender === "user") S.sent = 0;  // a new user message gives the team a fresh budget
     return put(to, request ? "request" : "message", sender, text, [sender], null, images);
+  },
+  // The user's speech: joined onto their spoken message still waiting in that agent's inbox, so what they say while
+  // it works becomes one turn, not one per pause; else a new message (as send)
+  speak(to: string, text: string) {
+    const last = inbox(to).at(-1);
+    if (last?.spoken) { last.text += `\n${text}`; changed(); return last; }
+    const item = api.send("user", to, text);
+    item.spoken = true;
+    return item;
   },
   // An update for an agent that doesn't start a turn (filed if idle, between its tool calls if busy)
   fyi(sender: string, to: string, text: string) { return put(to, "fyi", sender, text, [sender]); },

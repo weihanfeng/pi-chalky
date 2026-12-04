@@ -50,8 +50,7 @@ description: Turns a CSV file into a summary report with totals per column. Use 
 - No surprises: a skill does what its description says. Never put secrets (keys, passwords) in one.
 
 ## After writing
-- Call the reload tool: your skill list loads again when your turn ends, and the new skill shows in your prompt
+- Call the reload tool: when your turn ends, every agent's skill list loads again, and the new skill shows in the prompt
   (name, description and path; you read SKILL.md with read). If it doesn't show, its front matter is wrong.
 - Read it once as a newcomer would: is anything only clear because you just did the work?
-- Skills are shared, but another agent only sees a new skill after it reloads (tell it to call reload).
-  Tell the user what you added.
+- Tell the user what you added.

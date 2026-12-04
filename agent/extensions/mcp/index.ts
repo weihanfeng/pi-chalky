@@ -44,13 +44,6 @@ function set(msg: any) {
   fs.writeFileSync(FILE, JSON.stringify(json, null, 2) + "\n");
 }
 
-async function reloadAll() {
-  for (const a of host.agents.values()) {
-    if (a.session.isStreaming) { if (!host.reloadAfterTurn.has(a.name)) host.reloadAfterTurn.set(a.name, true); }
-    else await host.reloadAgent(a.name, true);  // quiet: ticking isn't news for the conversation
-  }
-}
-
 export default function (pi: ExtensionAPI) {
 
   host.pageHandlers.set("mcp", async (msg: any) => {
@@ -61,8 +54,6 @@ export default function (pi: ExtensionAPI) {
     } catch (e: any) {
       return host.broadcast("mcp", { file: FILE, servers: {}, error: `${FILE}: ${e.message}` });
     }
-    // reloads one after another, also across this extension's own reloads (host.shared outlives them)
-    if (msg.type === "mcp_set") host.shared.set("mcp-reloads", (host.shared.get("mcp-reloads") ?? Promise.resolve())
-      .then(reloadAll).catch((e: any) => console.error("mcp: reload failed:", e)));
+    if (msg.type === "mcp_set") host.reloadAll(true).catch((e: any) => console.error("mcp: reload failed:", e));  // quiet: ticking isn't news
   });
 }
