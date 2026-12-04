@@ -1,14 +1,14 @@
 // Voice settings: what /voice saved, else the environment (so a developer's .env or shell still works; what /voice
 // saved wins). Saved in data/voice.json, readable by this user only: data/ isn't in the version history or the npm
 // package. Read on every use (it's small), so a save applies from the next mic click, no restart.
+// (The decision model's settings were here before it was its own extension: the decision extension moves them.)
 // Also the problems seen with them: a refused key is remembered (in memory, so until a restart or the next save) and
 // not tried again: the mic goes straight to its fallback, and /voice shows why.
 import fs from "node:fs";
 import path from "node:path";
 
-export const NAMES = ["STT_PROVIDER", "STT_MODEL", "DEEPGRAM_API_KEY", "STT_BASE_URL", "STT_API_KEY",
-  "VOICE_GATE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "TYPESAFE_API_KEY"];
-export const SECRETS = new Set(["DEEPGRAM_API_KEY", "STT_API_KEY", "CLOUDFLARE_API_TOKEN", "TYPESAFE_API_KEY"]);
+export const NAMES = ["STT_PROVIDER", "STT_MODEL", "DEEPGRAM_API_KEY", "STT_BASE_URL", "STT_API_KEY"];
+export const SECRETS = new Set(["DEEPGRAM_API_KEY", "STT_API_KEY"]);
 
 const host = () => (globalThis as any).chalky;  // absent in tests that load a provider alone: the environment only
 const file = () => host() && path.join(host().data, "voice.json");
@@ -31,7 +31,8 @@ export function save(changes: Record<string, string | null>) {
   problems().clear();  // new settings: worth trying again
 }
 
-// what went wrong, by part ("voice": speech to text, "decision": the decision model): {text, at, remember}
+// what went wrong ("voice": the speech-to-text provider, the only part, so /voice shows it as /decision shows its own):
+// {text, at, remember}
 type Problem = { text: string; at: number; remember: boolean };
 export function problems(): Map<string, Problem> {
   const h = host();

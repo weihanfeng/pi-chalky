@@ -120,7 +120,8 @@ Type these in the page's message box.
 |---|---|
 | `/login`, `/logout` | Sign in to a model provider, or add an endpoint with an API key |
 | `/model` | Choose the model, for all agents or one |
-| `/voice` | Set up voice (the mic beside send) and the decision model, with their keys |
+| `/voice` | Set up voice (the mic beside send): the service that turns speech into words, with its key |
+| `/decision` | Set up the decision model, with its key: a fast check that, when you talk, says whether you've finished a thought |
 | `/mcp` | Turn MCP servers, and each of their tools, on or off |
 | `/new` | Start a new conversation with the agent |
 | `/compact` | Shorten the conversation so far, to free up context |
@@ -198,12 +199,12 @@ Set these in the environment before starting `chalky`. All are optional.
 | `MAX_STEPS` | `30` | Most model calls an agent makes for one message before it stops |
 | `TEAM_MAX_AGENTS` | `8` | Most agents working at once |
 | `HISTORY_KEEP_DAYS` | `7` | How long undo and redo steps are kept |
-| `STT_PROVIDER` … `TYPESAFE_API_KEY` | | The voice settings below can also be set on the page with `/voice` (saved in `data/voice.json`); what's saved there wins |
+| `STT_PROVIDER` … `TYPESAFE_API_KEY` | | The voice settings below can also be set on the page with `/voice` (saved in `data/voice.json`), and the decision model's with `/decision` (`data/decision.json`); what's saved there wins |
 | `STT_PROVIDER` | `browser` | Speech to text for the microphone: `deepgram` (streams, words show as you speak), `openai-batch` (any OpenAI-style `/audio/transcriptions` endpoint, a piece at each pause) or `browser` (the browser's own) |
 | `STT_MODEL` | per provider | The provider's model (`nova-3` for Deepgram, `whisper-1` for `openai-batch`) |
 | `DEEPGRAM_API_KEY` | | The key for `deepgram` |
 | `STT_BASE_URL`, `STT_API_KEY` | | The endpoint and key for `openai-batch` (`STT_BASE_URL` alone also picks it, as before) |
-| `VOICE_GATE` | `off` | A decision model that checks, at each pause in speech, whether what was said is ready for the agent, so a pause mid-thought or an "um" doesn't cost a turn: `clef-flash`, `clef` (Cloudflare) or `jev` (TypeSafe). Off: every pause sends |
+| `DECISION_MODEL` | `off` | A decision model that checks, at each pause in speech, whether what was said is ready for the agent, so a pause mid-thought or an "um" doesn't cost a turn: `clef-flash`, `clef` (Cloudflare) or `jev` (TypeSafe). Off: every pause sends. `VOICE_GATE`, its old name, still works |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | | For `clef-flash` and `clef` (a token with Workers AI permission) |
 | `TYPESAFE_API_KEY` | | For `jev` |
 

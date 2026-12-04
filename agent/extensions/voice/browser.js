@@ -6,8 +6,9 @@
 // a short line in the middle when quiet), and your words show in the line as they're heard, faint until settled,
 // then fade once sent. /voice/voice.js does the listening (the server's provider, or the browser's recognition).
 // When something doesn't work it says so in a notice (top right), once per page load: a warning when voice goes on
-// without it (the browser's recognition instead of the server's; no decision model), an error when it can't; both
-// offer "Fix in /voice" (the settings sheet: settings.js).
+// without it (the browser's recognition instead of the server's; no decision model), an error when it can't; each
+// offers to fix it: "Fix in /voice" (the settings sheet: settings.js) or, for the decision model, "Fix in /decision"
+// (the decision extension's sheet).
 import voice from "/voice/voice.js";
 import voiceSettings from "/voice/settings.js";
 
@@ -48,13 +49,14 @@ export default function (page) {
   const settings = voiceSettings(page);
 
   const told = new Set();  // each problem once per page load
-  async function tell(message, bad, fixable) {
+  async function tell(message, bad, where) {  // where: the sheet that fixes it ("voice" or "decision"), if any
     if (told.has(message)) return;
     told.add(message);
     const say = Object.assign(document.createElement("span"), { className: `voice-say${bad ? " bad" : ""}`, textContent: message });
-    const fix = fixable && await settings.available && Object.assign(document.createElement("button"), { className: "go", textContent: "Fix in /voice" });
+    const sheet = where && (where === "voice" ? settings : await page.use("decision"));
+    const fix = sheet && await sheet.available && Object.assign(document.createElement("button"), { className: "go", textContent: `Fix in /${where}` });
     const notice = page.notice(fix ? [say, fix] : say);
-    if (fix) fix.onclick = () => { notice.close(); settings.open(); };
+    if (fix) fix.onclick = () => { notice.close(); sheet.open(); };
   }
 
   let session = null, said = "", partials = new Map();  // said: this turn's settled words; partials: seg -> words
@@ -82,8 +84,8 @@ export default function (page) {
       input.value = ""; said = "";
       show(text);
     } else if (e.type === "drop") { const text = said; said = ""; show(text); }  // filler: faded, not sent
-    else if (e.type === "warning") tell(e.message, false, true);
-    else if (e.type === "error") tell(e.code === "audio" ? `Voice can't use the microphone: ${e.message.replace(/^microphone: /, "")}` : e.message, true, e.code !== "audio");
+    else if (e.type === "warning") tell(e.message, false, e.source);
+    else if (e.type === "error") tell(e.code === "audio" ? `Voice can't use the microphone: ${e.message.replace(/^microphone: /, "")}` : e.message, true, e.code !== "audio" && "voice");
     else if (e.type === "state" && e.state === "off") {
       if (said) input.value = join(input.value, said);  // heard but not sent (it stopped mid-thought): left to send
       session = null; said = ""; partials.clear();

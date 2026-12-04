@@ -3,6 +3,7 @@
 //   GET /                                  page.html, read fresh on every load (edits show on reload)
 //   GET /page/scripts                      the browser parts the page imports: one per extension folder with a browser.js
 //   GET /extensions/<name>/browser.js      that file (only browser.js: an extension's other files aren't served)
+//   GET /page/sheet.js                     a settings sheet for extensions with services and keys (/voice, /decision)
 // An extension's browser.js is its part of the page: its default export gets the page's API (see page.html's header).
 // Found by looking in each folder, as pi finds index.ts, so an extension has nothing to register.
 // The conversation on the page: pi's messages in the page's format (OpenAI chat, as the Python harness stored them).
@@ -92,6 +93,7 @@ export default function (pi: ExtensionAPI) {
   });
   host.routes.set("/", (_req: any, res: any) =>
     res.writeHead(200, { "content-type": "text/html", "cache-control": "no-cache" }).end(fs.readFileSync(path.join(import.meta.dirname, "page.html"))));
+  host.routes.set("/page/sheet.js", (_req: any, res: any) => host.file(res, path.join(import.meta.dirname, "sheet.js")));
   host.routes.set("/page/scripts", (_req: any, res: any) => {
     const names = fs.readdirSync(EXTENSIONS).filter((n) => fs.existsSync(browserFile(n))).sort();
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(names.map((n) => `/extensions/${n}/browser.js`)));

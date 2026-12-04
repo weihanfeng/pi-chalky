@@ -52,6 +52,7 @@ fs.writeFileSync(path.join(HOME, "built/board.json"), JSON.stringify({ last: 2, 
 // ---- the server, and a WebSocket like the page's ----
 const server = spawn(process.execPath, [path.join(ROOT, "server.ts")], { env: { ...process.env, CHALKY_HOME: HOME, PORT: String(PORT),
   STT_PROVIDER: "browser",  // tests/voice.mjs tests the providers
+  DECISION_MODEL: "off", CLOUDFLARE_ACCOUNT_ID: "", CLOUDFLARE_API_TOKEN: "",  // and the decision models
   ...(!MODEL && { MODEL_BASE_URL: "http://127.0.0.1:9/v1", MODEL_API_KEY: "test" }) }, stdio: ["ignore", "pipe", "pipe"] });
 let log = "";
 server.stdout.on("data", (d) => (log += d)); server.stderr.on("data", (d) => (log += d));
@@ -92,7 +93,7 @@ try {
   check(["agent", "built", "data", "workspace"].every((d) => fs.existsSync(path.join(HOME, d))), "the four folders");
   check(!fs.existsSync(path.join(HOME, "agent/ui")) && !fs.existsSync(path.join(HOME, "agent/auth.json.copy")), "agent/ holds only agent parts");
   const scripts = (await get("/page/scripts")).body;
-  check(Array.isArray(scripts) && scripts.length === 15, "every extension's browser part is listed", JSON.stringify(scripts));
+  check(Array.isArray(scripts) && scripts.length === 16, "every extension's browser part is listed", JSON.stringify(scripts));
   check(!/extension .* failed|uncaught/.test(log), "no extension failed to load", log.slice(-400));
   check((await get("/recover")).status === 200, "/recover answers");
 
@@ -219,7 +220,8 @@ try {
   check(!!(await waitFor((e) => e.type === "app_data" && e.app === "notes", 3000, mark)), "event app_data");
   check((await get("/app/data/notes")).body.a === 1 && (await get("/app/data/nothing")).body && (await req("PUT", "/app/data/bad%20name", "{}")).status === 400, "GET it back; {} for none; bad names refused");
   check((await get("/app/agents.js")).status === 200 && (await get("/voice/voice.js")).status === 200 && (await get("/voice/mic.js")).status === 200
-    && (await get("/voice/settings.js")).status === 200, "/app/agents.js and voice's browser files");
+    && (await get("/voice/settings.js")).status === 200 && (await get("/page/sheet.js")).status === 200,
+    "/app/agents.js, voice's browser files and the page's settings sheet");
 
   section("model, mcp, commands, voice, version, screen");
   check((await get("/model/on")).status === 204 && Array.isArray((await get("/model/logins")).body.providers) && typeof (await get("/model/ready")).body.ready === "boolean", "/model/on, /model/logins, /model/ready");
@@ -265,6 +267,18 @@ try {
   send({ type: "voice_save", changes: { STT_PROVIDER: null, DEEPGRAM_API_KEY: null } });
   await waitFor((e) => e.type === "voice", 3000, events.length);
   check((await get("/voice/config")).body.mode === "browser", "removing them: back to the environment's");
+  const ds = (await get("/decision/settings")).body;
+  check(ds.values?.DECISION_MODEL?.value === "off" && !("value" in (ds.values.CLOUDFLARE_API_TOKEN ?? {})),
+    "/decision/settings: the decision model's settings; never a key's value", JSON.stringify(ds.values?.DECISION_MODEL));
+  mark = events.length;
+  send({ type: "decision_save", changes: { DECISION_MODEL: "clef-flash" } });
+  check((await waitFor((e) => e.type === "decision", 3000, mark))?.step === "saved", "decision_save saves (event decision: saved)");
+  check(/^The decision model is off: Cloudflare's decision model needs an account ID/.test((await get("/voice/config")).body.warnings?.[0]),
+    "a decision model without its keys: /voice/config warns that every pause sends", (await get("/voice/config")).body.warnings?.[0]);
+  check((fs.statSync(path.join(HOME, "data/decision.json")).mode & 0o777) === 0o600, "kept in data/decision.json, readable by this user only");
+  send({ type: "decision_save", changes: { DECISION_MODEL: null } });
+  await waitFor((e) => e.type === "decision", 3000, events.length);
+  check(!(await get("/voice/config")).body.warnings.length, "back to off: no warning");
   check(await closed("/nothing") === "refused", "a WebSocket at a path nobody serves is refused");
   const versions = (await get("/versions")).body;
   check(Array.isArray(versions) && versions.length >= 1 && !versions.some((v) => /^Started with/.test(v.message)), "GET /versions (the user's versions, not the release they started from)");

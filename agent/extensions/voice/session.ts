@@ -8,14 +8,16 @@
 // When a stream drops (an error with retry), a new one opens and gets the last REPLAY_S seconds again, so the words
 // said while it dropped aren't lost; finals that end where earlier ones did are the replay's repeats, and dropped.
 // turn_end only follows a final (none twice in a row), and the last words get one when the session stops.
-// With a gate (judge: gates/index.ts), a pause asks it first whether what was said since the last turn_end is ready:
+// With a gate (judge: gate.ts), a pause asks it first whether what was said since the last turn_end is ready:
 // send -> turn_end; wait -> nothing yet (the next pause asks again, with more words); drop -> {"type": "drop"} (the
 // words are discarded). It can't hold words for long: HOLD_S of quiet after a wait sends them, and so does a pause
 // once they're MAX_HOLD_S old; so does a gate that fails or is late, and the session's stop. A gate whose key is
 // refused (or out of allowance), or that is late LATE_MAX times in a row, is off for the rest of the session, with
-// {"type": "warning", "source": "decision", "message"}: voice carries on, sending at every pause.
-// report(part, reason, remember): each problem, for /voice to show; remember: a refused key, not worth trying again.
-import type { GateError, Verdict } from "./gates/index.ts";
+// {"type": "warning", "source": "decision", "message"}: voice carries on, sending at every pause (the decision
+// extension remembers a refused key itself).
+// report(reason, remember): a provider's problem, for /voice to show; remember: a refused key, not worth trying again.
+import type { DecisionError } from "../decision/models/types.ts";
+import type { Judge, Verdict } from "./gate.ts";
 import { reason, type Options, type Provider, type Stream, type SttEvent } from "./providers/types.ts";
 
 const REPLAY_S = 3, RETRIES = 3, MAX_S = 30 * 60;  // a session hears at most half an hour
@@ -23,8 +25,7 @@ const HOLD_S = 5, MAX_HOLD_S = 20, LATE_MAX = 3;
 const BYTES_S = 16000 * 2;
 const size = (frames: Buffer[]) => frames.reduce((n, b) => n + b.length, 0);
 
-type Judge = (said: string, lastSent: string) => Promise<Verdict>;  // throws a GateError with its reason in words
-type Report = (part: "voice" | "decision", reason: string, remember: boolean) => void;
+type Report = (reason: string, remember: boolean) => void;
 
 export function session(sock: any, provider: Provider, model: string,
   { judge, report = () => {}, log = console.log }: { judge?: Judge; report?: Report; log?: (line: string) => void } = {}) {
@@ -63,12 +64,11 @@ export function session(sock: any, provider: Provider, model: string,
     hold = setTimeout(() => release("turn_end"), HOLD_S * 1000);
   }
 
-  function gateFailed(e: GateError & { reason: string }) {
+  function gateFailed(e: DecisionError) {
     log(`voice: decision model: ${e.message}; this pause sends`);
     const refused = e.code === "auth" || e.code === "quota", slow = e.code === "late" && ++late >= LATE_MAX;
     if (!refused && !slow) return;  // a one-off
     judge = undefined;
-    report("decision", e.reason, refused);
     send({ type: "warning", source: "decision", message: slow
       ? "The decision model is too slow right now, so it's off until you next start the mic. Voice still works and sends at every pause."
       : `The decision model is off: ${e.reason}. Voice still works and sends what you say at every pause.` });
@@ -95,7 +95,7 @@ export function session(sock: any, provider: Provider, model: string,
     }
     if (e.type === "error") {
       const why = reason(provider.label, e);
-      report("voice", why, e.code === "auth" || e.code === "quota");
+      report(why, e.code === "auth" || e.code === "quota");
       send({ ...e, reason: why });
       return void end();
     }

@@ -2,9 +2,9 @@
 // Cloudflare's run endpoint, its answer wrapped in {result, success, errors, messages}.
 // Settings (../settings.ts): CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (a token with Workers AI permission).
 import { setting } from "../settings.ts";
-import { byStatus, gateError, type Gate } from "./types.ts";
+import { byStatus, fail, type Model } from "./types.ts";
 
-export default (model: "clef" | "clef-flash"): Gate => ({
+export default (model: "clef" | "clef-flash"): Model => ({
   label: "Cloudflare",
   problem: () => setting("CLOUDFLARE_ACCOUNT_ID") && setting("CLOUDFLARE_API_TOKEN") ? null
     : "Cloudflare's decision model needs an account ID and an API token",
@@ -15,7 +15,7 @@ export default (model: "clef" | "clef-flash"): Gate => ({
       headers: { authorization: `Bearer ${setting("CLOUDFLARE_API_TOKEN")}`, "content-type": "application/json" } });
     const data: any = await r.json().catch(() => ({}));
     // a wrong account ID is a 404 or 403: to the user, the same as a refused token
-    if (!r.ok || !data.success) throw gateError(r.status === 404 ? "auth" : byStatus(r.status),
+    if (!r.ok || !data.success) throw fail(r.status === 404 ? "auth" : byStatus(r.status),
       `${model}: ${r.status} ${data.errors?.map((e: any) => e.message).join("; ") ?? ""}`.trim());
     return data.result.answers;
   },

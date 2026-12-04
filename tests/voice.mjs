@@ -1,5 +1,6 @@
 // Voice: the session's rules (agent/extensions/voice/session.ts) with a fake provider and a fake gate, then every
-// provider whose settings are there, on real speech (macOS `say`; skipped without it), and every gate whose are.
+// provider whose settings are there, on real speech (macOS `say`; skipped without it), and the gate on every decision
+// model whose are; then the voice and decision model settings.
 //   node --env-file=.env tests/voice.mjs     (e.g. DEEPGRAM_API_KEY; STT_BASE_URL for openai-batch; CLOUDFLARE_*)
 // Prints ok/FAIL per check.
 import { EventEmitter } from "node:events";
@@ -9,7 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { session } from "../agent/extensions/voice/session.ts";
 import { providers } from "../agent/extensions/voice/providers/index.ts";
-import { gates, decide } from "../agent/extensions/voice/gates/index.ts";
+import { judge } from "../agent/extensions/voice/gate.ts";
+import { models, ask } from "../agent/extensions/decision/models/index.ts";
 
 let failed = 0, passed = 0;
 const check = (ok, what, detail = "") => { console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok || !detail ? "" : `: ${detail}`}`); ok ? passed++ : failed++; };
@@ -100,7 +102,7 @@ section("session");
   await sleep(20);
   check(types(sock) === "error off" && sock.sent[0].code === "auth" && sock.closed, "a refused key: auth error, off", types(sock));
   check(sock.sent[0].reason === "Fakegram didn't accept the API key", "the error says what it means, in words", sock.sent[0].reason);
-  check(reports[0]?.[0] === "voice" && reports[0][2] === true, "a refused key is reported, to remember", JSON.stringify(reports));
+  check(reports[0]?.[0] === "Fakegram didn't accept the API key" && reports[0][1] === true, "a refused key is reported, to remember", JSON.stringify(reports));
 }
 
 section("session with a gate");
@@ -168,7 +170,7 @@ section("session with a gate");
   check(warnings[0]?.message === "The decision model is off: Cloudflare didn't accept the account ID or API token. Voice still works and sends what you say at every pause.",
     "the warning says what happened and that voice goes on", warnings[0]?.message);
   check(sock.sent.filter((e) => e.type === "turn_end").length === 3, "every pause still sends");
-  check(reports.length === 1 && reports[0][0] === "decision" && reports[0][2] === true, "reported, to remember", JSON.stringify(reports));
+  check(!reports.length, "not reported by voice: the decision extension remembers a refused key", JSON.stringify(reports));
 }
 {
   // late answers: a one-off just sends; three in a row turn it off for the session (not remembered)
@@ -183,19 +185,20 @@ section("session with a gate");
   check(!sock.sent.some((e) => e.type === "warning") && sock.sent.at(-1).type === "turn_end", "one late answer: sent, no warning");
   await pause(1); await pause(2); await pause(3);
   const warnings = sock.sent.filter((e) => e.type === "warning");
-  check(calls === 3 && warnings.length === 1 && /too slow/.test(warnings[0].message) && reports[0]?.[2] === false,
+  check(calls === 3 && warnings.length === 1 && /too slow/.test(warnings[0].message) && !reports.length,
     "three late in a row: off for the session, with a warning, not remembered", `${calls} calls; ${warnings[0]?.message}`);
 }
 
-// ---- real gates: phrases whose verdict isn't in doubt ----
-for (const [name, gate] of Object.entries(gates)) {
-  section(`gate ${name}`);
-  if (gate.problem()) { console.log(`skipped: ${gate.problem()}`); continue; }
+// ---- real decision models, as voice's gate: phrases whose verdict isn't in doubt ----
+for (const [name, model] of Object.entries(models)) {
+  section(`gate on ${name}`);
+  if (model.problem()) { console.log(`skipped: ${model.problem()}`); continue; }
+  const decide = judge((body, ms) => ask(model, body, ms));
   for (const [said, want] of [["Budget's about", "wait"], ["Add a card for the budget: twelve thousand dollars.", "send"],
     ["um, okay", "drop"], ["And for venue, maybe Sentosa or", "wait"]]) {
     const t = performance.now();
     try {
-      const got = await decide(gate, said, "Let's plan the team offsite.");
+      const got = await decide(said, "Let's plan the team offsite.");
       check(got === want, `"${said}" -> ${want} (${Math.round(performance.now() - t)} ms)`, got);
     } catch (e) { check(false, `"${said}" -> ${want}`, e.message); }
   }
@@ -255,6 +258,54 @@ section("settings: /voice's, else the environment");
   try { save({ PATH: "/bin" }); } catch { refused = true; }
   check(refused, "only voice settings can be saved");
   delete process.env.STT_MODEL; delete globalThis.chalky;
+  fs.rmSync(dir, { recursive: true });
+}
+
+section("decision model: its settings, and a refused key remembered");
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chalky-decision-settings-"));
+  globalThis.chalky = { data: dir, shared: new Map() };
+  const { setting, source, save, problems } = await import("../agent/extensions/decision/settings.ts");
+  const { current } = await import("../agent/extensions/decision/models/index.ts");
+  const { fail } = await import("../agent/extensions/decision/models/types.ts");
+  const env = { ...process.env };
+  for (const n of ["DECISION_MODEL", "VOICE_GATE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "TYPESAFE_API_KEY"]) delete process.env[n];
+
+  // what /voice saved of it before (v0.3.0) moves to decision.json, the first time it's read
+  fs.writeFileSync(path.join(dir, "voice.json"), JSON.stringify({ STT_PROVIDER: "deepgram", VOICE_GATE: "clef-flash", CLOUDFLARE_API_TOKEN: "t" }));
+  check(setting("DECISION_MODEL") === "clef-flash" && setting("CLOUDFLARE_API_TOKEN") === "t", "voice.json's VOICE_GATE and key move over");
+  const voice = JSON.parse(fs.readFileSync(path.join(dir, "voice.json"), "utf8"));
+  check(JSON.stringify(voice) === '{"STT_PROVIDER":"deepgram"}', "and leave voice.json, which keeps its own", JSON.stringify(voice));
+  check((fs.statSync(path.join(dir, "decision.json")).mode & 0o777) === 0o600, "saved readable by this user only");
+
+  save({ DECISION_MODEL: null });
+  process.env.VOICE_GATE = "jev";
+  check(setting("DECISION_MODEL") === "jev" && source("DECISION_MODEL") === "env", "VOICE_GATE in the environment still names it");
+  process.env.DECISION_MODEL = "clef";
+  check(setting("DECISION_MODEL") === "clef", "DECISION_MODEL wins over VOICE_GATE");
+  let refused = false;
+  try { save({ STT_PROVIDER: "x" }); } catch { refused = true; }
+  check(refused, "only decision model settings can be saved");
+
+  // a refused key: remembered, so current() is off (with why) until a save
+  save({ DECISION_MODEL: "clef-flash", CLOUDFLARE_ACCOUNT_ID: "a" });
+  check(current().model === models["clef-flash"], "set up: in use");
+  const refusing = { label: "Cloudflare", problem: () => null, ask: async () => { throw fail("auth", "clef-flash: 401"); } };
+  const error = await ask(refusing, {}, 1000).catch((e) => e);
+  check(error.code === "auth" && error.reason === "Cloudflare didn't accept the account ID or API token", "a refusal throws, with its reason in words", error.reason);
+  check(!current().model && current().problem === error.reason, "and is remembered: off, saying why", JSON.stringify(current()));
+  save({});
+  check(current().model === models["clef-flash"] && !problems().size, "a save tries it again");
+  const slow = { label: "Slow", problem: () => null, ask: (_body, signal) => new Promise((_r, no) => {
+    const busy = setTimeout(() => {}, 5000);  // as a request in flight would, keeps Node running until the time limit
+    signal.addEventListener("abort", () => { clearTimeout(busy); no(signal.reason); });
+  }) };
+  const late = await ask(slow, {}, 50).catch((e) => e);
+  check(late.code === "late" && current().model, "past the time limit: late, not remembered", late.message);
+
+  for (const n of Object.keys(process.env)) if (!(n in env)) delete process.env[n];
+  Object.assign(process.env, env);
+  delete globalThis.chalky;
   fs.rmSync(dir, { recursive: true });
 }
 
