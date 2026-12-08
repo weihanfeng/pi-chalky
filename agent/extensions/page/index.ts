@@ -8,8 +8,10 @@
 // The conversation on the page: pi's messages in the page's format (OpenAI chat, as the Python harness stored them).
 //   event "message"  {agent, role, content, ...} as an agent's pi session ends each message (host.eventHandlers)
 //   events "run_start", "run_end", "compacted"  an agent's run started, ended (settled), its context was compacted
+//   event "queued"   {agent, steering: [text]}: what is steered into its turn and not read yet (pi's queue_update);
+//                    each text starts with the team's header, as the message will
 //   on opening, a page gets every agent's record, in time order (host.connectHandlers): all its session files
-//   (compaction keeps the original entries, so the page still shows everything)
+//   (compaction keeps the original entries, so the page still shows everything), then what each still has queued
 // "joined" (an agent's first system message) and reply_to (who a turn's answer goes to: the host's "chalky.turn"
 // entry just before the user message that starts it) are read from the session, so nothing is kept here.
 // Running code in the user's open page (browser.js here runs it):
@@ -156,10 +158,13 @@ host.eventHandlers.set("page", (name: string, ev: any) => {
     if (m) host.broadcast("message", { agent: name, ...m });
   } else if (ev.type === "agent_start") host.broadcast("run_start", { agent: name });
   else if (ev.type === "agent_settled") host.broadcast("run_end", { agent: name });
+  else if (ev.type === "queue_update") host.broadcast("queued", { agent: name, steering: ev.steering });
   else if (ev.type === "compaction_end" && ev.result)
     host.broadcast("compacted", { agent: name, tokens_before: ev.result.tokensBefore, tokens_after: ev.result.estimatedTokensAfter ?? "?" });
 });
 
 host.connectHandlers.set("page", (send: (type: string, data: object) => void) => {
   for (const m of [...host.agents.keys()].flatMap(record).sort((x: any, y: any) => x.ts - y.ts)) send("message", m);
+  for (const [name, a] of host.agents)
+    if (a.session.getSteeringMessages().length) send("queued", { agent: name, steering: a.session.getSteeringMessages() });
 });

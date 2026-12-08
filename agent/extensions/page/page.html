@@ -19,7 +19,9 @@
   Look: glass layers on one soft background, tokens in :root (colours, glass, blur, sizes); icons are inline
   SVG from ICONS (data-icon="name").
   Messages: only words are full text (the user's, and an agent's reply); a message the page wrote for the user
-  ("[note on the page] ...") shows their words, the whole text in its data-raw (plugins find their ids there); everything else an agent does
+  ("[note on the page] ...") shows their words, the whole text in its data-raw (plugins find their ids there). Yours sent
+  while an agent works on your turn go into that turn: shown at once with a grey label, blue once it has read them
+  ("queued" events, then the message's header). Everything else an agent does
   (reasoning, tool calls, results, messages between agents) is a small icon: hover to peek, click to read.
   App agents (status "app": part of something built, e.g. a simulation's members) stay out of the messages,
   the picker and the working rows (one row per app): their app shows their talk.
@@ -148,6 +150,13 @@
   .text { margin: 3px 0 0 22px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; letter-spacing: -0.005em; }
   .group:not([data-who="you"]) .text { color: var(--text); }
   .text .to { color: var(--muted); font-size: 12px; margin-right: 4px; }
+  .text .mic { display: inline-block; vertical-align: -2px; margin-right: 4px; color: var(--muted); }
+  .text .mic svg { width: 13px; height: 13px; }
+  /* your message steered into an agent's turn: grey until it reads it, then blue */
+  .via { display: flex; width: fit-content; align-items: center; gap: 6px; margin: 6px 0 0 22px; padding: 2px 9px 2px 7px;
+         border-radius: 99px; font-size: 11.5px; background: rgba(0, 113, 227, 0.09); color: #0059b3; }
+  .via.wait { background: var(--hover); color: var(--muted); }
+  .via svg { width: 13px; height: 13px; }
   .text > block-markdown, .text > block-markdown > p:first-child { display: inline; }  /* first line next to .to */
   .steps { display: flex; flex-wrap: wrap; gap: 1px; margin: 4px 0 0 19px; }
   .step { color: var(--muted); padding: 3px; border-radius: 6px; opacity: 0.8; }
@@ -257,6 +266,9 @@
     inbox: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="m3 7 9 6 9-6"/>',
     stop: '<circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1" fill="currentColor"/>',
     send: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/>',
+    added: '<path d="M5 5v6a4 4 0 0 0 4 4h10M15 11l4 4-4 4"/>',
+    later: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
   };
   const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
   for (const el of document.querySelectorAll("[data-icon]")) el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon));
@@ -352,6 +364,44 @@
     if (who !== "you" && document.body.dataset.panel !== "messages")
       document.getElementById("unread").textContent = ++unread;
     return div;
+  }
+
+  // A message's header, as the team writes it: "[<kind> from <name> · <time>[ · spoken]] (<note>)", then its words.
+  // during: the team steered it into a turn (its note says so: team/index.ts DURING).
+  function heard(content) {
+    const m = /^\[(\w+) from ([^\s\]]+)[^\]]*\][^\n]*\n?/.exec(content);
+    return { from: m ? m[2] : "user", words: m ? content.slice(m[0].length) : content, spoken: / · spoken\]/.test(m?.[0]),
+             during: /\(sent while you were working/.test(m?.[0]) };
+  }
+
+  // Your words to agent a; spoken: with a mic. via: steered into its turn: "wait" (not read yet), "added" (read).
+  function yours(a, words, spoken, via) {
+    const div = text("you", words, agents.size > 1 ? a : null);
+    if (spoken) div.insertAdjacentHTML("afterbegin", `<span class="mic" title="Spoken">${icon("mic")}</span>`);
+    if (!via) return div;
+    const label = Object.assign(document.createElement("div"), { className: `via ${via}` });
+    label.innerHTML = icon(via === "wait" ? "later" : "added");
+    label.append(via === "wait" ? `${a} reads this after its current step` : `added to ${a}'s current work`);
+    follow(() => div.after(label));
+    return div;
+  }
+
+  // Your words steered into a turn and not read yet ("queued": pi's queue), each shown with a grey label until it
+  // leaves the queue; the agent's record then shows it again as added. agent -> text -> its element.
+  const waiting = {};
+  function queued(a, steering) {
+    const now = new Set(steering), shown = (waiting[a] ??= {});
+    for (const [t, div] of Object.entries(shown)) if (!now.has(t)) {
+      const g = div.parentElement;
+      if (div.nextElementSibling?.classList.contains("via")) div.nextElementSibling.remove();
+      div.remove();
+      if (!g.querySelector(".text")) g.remove();  // a "you" header with nothing left under it
+      delete shown[t];
+    }
+    for (const t of now) {
+      const h = heard(t);
+      if (!shown[t] && h.from === "user" && h.during) shown[t] = yours(a, h.words, h.spoken, "wait");
+    }
   }
 
   function step(agent, kind, title, content, error = false) {  // one icon in the agent's row; click to read it
@@ -471,6 +521,7 @@
     ts = ev.ts || null;
     for (const fn of listeners[ev.type] || []) fn(ev);
     if (ev.type === "status") return renderWorking(ev.agents);
+    if (ev.type === "queued") { if (!appOf[a]) queued(a, ev.steering); return; }
     if (ev.type === "message") {
       addAgent(a);
       if (appOf[a]) return;  // an app agent: its app shows its talk
@@ -483,9 +534,7 @@
         // a message with pictures is a list of parts: its text, and [image <path>] for each picture
         const content = typeof ev.content === "string" ? ev.content
           : (ev.content || []).map((p) => p.type === "image" ? `[image ${p.file}]` : p.text).join("\n");
-        // header: "[<kind> from <name> · <time>] ..."
-        const m = /^\[(\w+) from ([^\s\]]+)[^\]]*\][^\n]*\n?/.exec(content);
-        const from = m ? m[2] : "user", words = m ? content.slice(m[0].length) : content;
+        const { from, words, spoken, during } = heard(content);
         if (ev.reply_to) lastFrom[a] = ev.reply_to;  // set on the message that starts a turn
         // a message the page wrote for the user ("[note on the page] <their words>" + lines for the agent):
         // show their words; the lines meant for the agent go behind an icon
@@ -493,7 +542,7 @@
         if (tagged) {
           text("you", tagged[2] || tagged[1], agents.size > 1 ? a : null).dataset.raw = words;  // all of it, for plugins (doodle: its group)
           if (words.includes("\n")) step("you", "inbox", `${tagged[1]}: what ${a} got`, words);
-        } else if (from === "user") text("you", words, agents.size > 1 ? a : null);
+        } else if (from === "user") yours(a, words, spoken, during && "added");
         // from another agent: already shown as its "asks"/"tells" step, or as its answer
         else if (!agents.has(from) || from === a) step(a, "inbox", `${a} got a message from ${from}`, words);
       }
