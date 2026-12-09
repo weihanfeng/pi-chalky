@@ -18,8 +18,9 @@
 //   GET /voice/voice.js   the browser side;  GET /voice/mic.js  its AudioWorklet;  GET /voice/settings.js  the sheet
 //   GET /voice/settings   for the sheet: {values: {NAME: {value?, from: "saved" | "env" | null}} (no key's value ever),
 //                         problems: {voice?, decision?: {text, at}}}  (none with CHALKY_LOGIN=off: hosted)
-//   page messages         voice {to, text}: the page's speech for an agent, to the team with speak(): what the user
-//                         says while the agent works joins one waiting message, so a long talk isn't a turn per pause;
+//   page messages         voice {to, text}: the page's speech for an agent, to the team with speak(): while the agent
+//                         works for the user it goes into that turn; while it works for another agent it joins one
+//                         waiting message, so a long talk isn't a turn per pause;
 //                         voice_save {changes: {NAME: value | null}} (null: forget the saved one) -> event "voice"
 //                         {step: "saved"} | {step: "error", text}
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

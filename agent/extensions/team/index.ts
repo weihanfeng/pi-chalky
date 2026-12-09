@@ -12,6 +12,11 @@
 //   - Requests, replies and fyis for an agent in the middle of a turn: pi's steer() (it sees them between its tool calls;
 //     no turn of their own). An fyi for an idle agent: pi's sendCustomMessage() (filed; the model sees it next turn).
 //     Messages and questions wait in the inbox for a turn of their own, one at a time.
+//   - The user's messages (typed or spoken) to an agent in the middle of a turn for the user: steered in too, marked
+//     DURING, so "make it blue" or "stop" reaches the work it is about; the agent decides what to do with them. One
+//     waiting on a team_ask stops waiting (the answer comes as a reply, as after the timeout), so they reach it now.
+//     A turn for another agent: they wait in the inbox. Steered items that pi hadn't handed over when the turn ended
+//     (sent just then) go to the inbox; a Stop drops them.
 //   - Limits: asks + tells per user message, agents, inbox size, requests per minute, identical requests dropped, ask
 //     timeout. Asking an agent that is waiting on you is refused (use team_tell).
 // Shared state is plain data on the host (host.shared "team"); the code that acts on it is this file's newest load
@@ -29,21 +34,28 @@ const MAX_AGENTS = Number(process.env.TEAM_MAX_AGENTS || 8);
 const ASK_TIMEOUT = Number(process.env.TEAM_ASK_TIMEOUT || 600);   // seconds; then the answer comes as a reply
 const INBOX_CAP = 50;          // items waiting for one agent
 const REQUESTS_PER_MINUTE = 20;   // per sender
+// in the header of a user's message steered into a turn (the page shows those as added to the agent's work)
+const DURING = "sent while you were working: if it changes what you are doing, change course or stop; if it is about "
+  + "something else, finish first, then answer it too";
 
 type Waiter = { resolve: (answer: string) => void } | null;
 type Item = { kind: string; sender: string; text: string; chain: string[]; ts: number; waiter: Waiter; images?: string[];
-  spoken?: boolean };  // spoken: the user's speech (the voice extension), which later speech can join while it waits
+  spoken?: boolean;  // the user's speech (the voice extension), which later speech can join while it waits
+  during?: boolean; queued?: Promise<unknown> };  // a user's message steered into a turn; pi has it once queued resolves
 
 if (!host.shared.has("team"))
   host.shared.set("team", { inbox: {}, running: new Set(), chain: {}, waiting: {}, doing: {}, sent: 0, recent: {},
                              lastRequest: {} });
 const S = host.shared.get("team");
+S.steered ??= {};  // agent -> items steered into its current turn (to take back what pi didn't hand over)
+S.cuts ??= {};     // agent -> ends of its team_ask waits (the user's message ends them)
 const inbox = (name: string): Item[] => (S.inbox[name] ??= []);
 const isAgent = (name: string) => host.agents.has(name);
 const target = (chain: string[]) => (chain[0] && isAgent(chain[0]) ? chain[0] : "user");
 
 function header(item: Item, to?: string) {
-  let h = `[${item.kind} from ${item.sender} · ${new Date(item.ts).toTimeString().slice(0, 8)}]`;
+  let h = `[${item.kind} from ${item.sender} · ${new Date(item.ts).toTimeString().slice(0, 8)}${item.spoken ? " · spoken" : ""}]`;
+  if (item.during) h += ` (${DURING})`;
   if (item.kind === "question") h += " (they are waiting for your answer)";
   if (item.kind === "reply" && to) h += ` (your final answer goes to ${to})`;
   return h;
@@ -58,18 +70,40 @@ function changed(name?: string, doing?: string) {
 const pictures = (paths: string[] = []) => paths.filter((p) => fs.existsSync(p))
   .map((p) => ({ type: "image" as const, data: fs.readFileSync(p).toString("base64"), mimeType: "image/png" }));
 
-function put(to: string, kind: string, sender: string, text: string, chain: string[], waiter: Waiter = null, images?: string[]) {
-  const item: Item = { kind, sender, text, chain, ts: Date.now(), waiter, images };
+// an fyi for an agent between turns: filed, no turn of its own
+const file = (session: any, item: Item) =>
+  void session.sendCustomMessage({ customType: "inbox", content: `${header(item)}\n${item.text}`, display: true });
+
+function put(to: string, kind: string, sender: string, text: string, chain: string[], waiter: Waiter = null, images?: string[],
+             spoken = false) {
+  const item: Item = { kind, sender, text, chain, ts: Date.now(), waiter, images, spoken };
   const session = host.agents.get(to).session;
-  if (["request", "reply", "fyi"].includes(kind) && session.isStreaming) void session.steer(`${header(item)}\n${text}`, pictures(images));
-  else if (kind === "fyi")  // its turn ended before it was handed over: file it, don't start a turn
-    void session.sendCustomMessage({ customType: "inbox", content: `${header(item)}\n${text}`, display: true });
+  item.during = kind === "message" && sender === "user" && session.isStreaming && S.chain[to] && target(S.chain[to]) === "user";
+  if (session.isStreaming && (item.during || ["request", "reply", "fyi"].includes(kind))) {
+    item.queued = session.steer(`${header(item)}\n${text}`, pictures(images));
+    (S.steered[to] ??= []).push(item);
+    if (item.during) for (const cut of S.cuts[to] ?? []) cut();
+  } else if (kind === "fyi") file(session, item);  // its turn ended before it was handed over
   else {
     inbox(to).push(item);
     if (!S.running.has(to)) void work(to);
   }
   changed();
   return item;
+}
+
+// After a turn: what was steered in but not handed over (sent as it ended) goes back to the inbox (an fyi: filed);
+// after a Stop, it's dropped
+async function unsteered(name: string) {
+  const items: Item[] = S.steered[name] ?? [], a = host.agents.get(name);
+  delete S.steered[name];
+  await Promise.all(items.map((i) => i.queued));
+  const left = new Set(a.session.clearQueue().steering);
+  if (a.stopped) return;
+  for (const item of items.filter((i) => left.has(`${header(i)}\n${i.text}`)).reverse()) {
+    item.during = false;
+    if (item.kind === "fyi") file(a.session, item); else inbox(name).unshift(item);
+  }
 }
 
 // One item -> one turn -> one answer, in order, while the inbox has items
@@ -83,6 +117,7 @@ async function work(name: string) {
       S.chain[name] = item.chain;
       const answer = await host.prompt(name, `${header(item, to)}\n${item.text}`, to, pictures(item.images));
       delete S.chain[name];
+      await unsteered(name);
       if (item.waiter) item.waiter.resolve(answer);  // a question: the asker is waiting
       else if (to !== "user" && to !== name && answer.trim()) put(to, "reply", name, answer, item.chain.slice(1));
     }
@@ -120,18 +155,23 @@ function ask(asker: string, to: string, text: string, signal?: AbortSignal) {
   (S.waiting[asker] ??= new Set()).add(to);
   changed();
   return new Promise<string>((resolve) => {
+    const cuts: Set<() => void> = (S.cuts[asker] ??= new Set());
     const done = (answer: string) => {
       clearTimeout(timer);
+      cuts.delete(cut);
       S.waiting[asker]?.delete(to);
       changed();
       resolve(answer);
     };
-    const item = put(to, "question", asker, text, [asker, ...(S.chain[asker] ?? [])], { resolve: done });
-    const timer = setTimeout(() => {
+    const later = (why: string, then = "") => {
       item.waiter = null;  // the answer will come as a reply instead
-      done(`error: no answer from ${to} within ${ASK_TIMEOUT} s. It is still working on it; its answer will come to you `
-        + "as a reply. Continue with something else.");
-    }, ASK_TIMEOUT * 1000);
+      done(`${why} ${to} is still working on it; its answer will come to you as a reply.${then}`);
+    };
+    const cut = () => later("You stopped waiting: the user sent you a message, which follows.");
+    const item = put(to, "question", asker, text, [asker, ...(S.chain[asker] ?? [])], { resolve: done });
+    const timer = setTimeout(() => later(`error: no answer from ${to} within ${ASK_TIMEOUT} s.`, " Continue with something else."),
+                             ASK_TIMEOUT * 1000);
+    cuts.add(cut);
     signal?.addEventListener("abort", () => { item.waiter = null; done("error: stopped"); });
   });
 }
@@ -144,14 +184,13 @@ const api = {
     if (sender === "user") S.sent = 0;  // a new user message gives the team a fresh budget
     return put(to, request ? "request" : "message", sender, text, [sender], null, images);
   },
-  // The user's speech: joined onto their spoken message still waiting in that agent's inbox, so what they say while
-  // it works becomes one turn, not one per pause; else a new message (as send)
+  // The user's speech: as send (into the agent's turn for the user, marked spoken), but joined onto their spoken
+  // message still waiting in its inbox, so what they say while it works for another agent becomes one turn, not one per pause
   speak(to: string, text: string) {
     const last = inbox(to).at(-1);
     if (last?.spoken) { last.text += `\n${text}`; changed(); return last; }
-    const item = api.send("user", to, text);
-    item.spoken = true;
-    return item;
+    S.sent = 0;
+    return put(to, "message", "user", text, ["user"], null, undefined, true);
   },
   // An update for an agent that doesn't start a turn (filed if idle, between its tool calls if busy)
   fyi(sender: string, to: string, text: string) { return put(to, "fyi", sender, text, [sender]); },

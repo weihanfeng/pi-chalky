@@ -2,6 +2,7 @@
   "compaction": {
     "keepRecentTokens": 20000
   },
+  "steeringMode": "all",
   "defaultTools": [
     "+tool_search"
   ]
