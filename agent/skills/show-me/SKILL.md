@@ -33,8 +33,11 @@ drawing comes back, that is the next part of the show, not a new request: go on 
 3. Reply in one line: type what you want in the box, then press the hammer under the frames tool. End the turn:
    they type now.
 
-**Turn 2: build it, then ask for a change with the pen.** Their frame comes as "[frames on the page]".
-4. Build what they wrote at the frame's place, the way you build anything: small, and it works.
+**Turn 2: build it, test it, then ask for a change with the pen.** Their frame comes as "[frames on the page]".
+4. Build what they wrote at the frame's place: the full first version, not the simplest one.
+   Then test it yourself, unasked, before you show it off: use each of its features in its card with page_run
+   (click, type, wait, read), check that each one did what it should, and fix what didn't (the test-your-app
+   skill). They see your pointer try it, so a feature you test is also a feature they've seen.
 5. Look at it (screen_see). Then, in one response: doodle_mark(gesture "ring", on {card: <its id>}, words "draw
    your change on it"), and page_run `await press("Escape"); await click('[data-name=pen]'); return read()`: Escape
    turns the frames tool off (else their stroke draws a frame), then the pen is on for them.
