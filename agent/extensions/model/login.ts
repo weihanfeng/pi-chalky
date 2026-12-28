@@ -28,7 +28,7 @@ import http from "node:http";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ModelRuntime, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { fallback } from "./routes.ts";
+import { fallback, forChat } from "./routes.ts";
 
 const host = (globalThis as any).chalky;
 const MODELS = path.join(host.agent, "models.json");
@@ -211,7 +211,7 @@ export default function (pi: ExtensionAPI) {
         const r = await fetch(`${baseUrl}/models`, { headers, signal: AbortSignal.timeout(10_000) });
         if (!r.ok) return fail(`${baseUrl}/models answered ${r.status} ${r.statusText}`);
         const body = await r.json();
-        const models = (body.data ?? body.models ?? []).map((m: any) => m.id ?? m.name?.replace(/^models\//, "")).filter(Boolean);
+        const models = (body.data ?? body.models ?? []).filter(forChat).map((m: any) => m.id ?? m.name?.replace(/^models\//, "")).filter(Boolean);
         host.broadcast("model", { step: "models", models });
       } catch (e) { fail(e); }
     }

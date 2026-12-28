@@ -5,11 +5,13 @@
 import { EventEmitter } from "node:events";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { session } from "../agent/extensions/voice/session.ts";
 import { providers } from "../agent/extensions/voice/providers/index.ts";
-import { gates, decide } from "../agent/extensions/voice/gates/index.ts";
+import { WebSocketServer } from "ws";
+import { gates, decide, reason } from "../agent/extensions/voice/gates/index.ts";
 
 let failed = 0, passed = 0;
 const check = (ok, what, detail = "") => { console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok || !detail ? "" : `: ${detail}`}`); ok ? passed++ : failed++; };
@@ -185,6 +187,75 @@ section("session with a gate");
   const warnings = sock.sent.filter((e) => e.type === "warning");
   check(calls === 3 && warnings.length === 1 && /too slow/.test(warnings[0].message) && reports[0]?.[2] === false,
     "three late in a row: off for the session, with a warning, not remembered", `${calls} calls; ${warnings[0]?.message}`);
+}
+
+section("through a proxy such as LiteLLM (a fake one)");
+{
+  // the fake: POST /v1/systemone answers by the key; WS /v1/listen and /own/listen say what they were sent
+  const seen = [];
+  const server = http.createServer(async (req, res) => {
+    let body = ""; for await (const c of req) body += c;
+    seen.push({ path: req.url, auth: req.headers.authorization, body: JSON.parse(body || "{}") });
+    const reply = (status, data) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
+    const auth = req.headers.authorization;
+    if (auth === "Bearer spent") return reply(422, { error: { message: "Budget has been exceeded!", type: "budget_exceeded", code: "400" } });
+    if (auth !== "Bearer owner") return reply(401, { error: { message: "Authentication Error" } });
+    reply(200, { answers: { ready: { choice: "drop", confidence: 0.9, probabilities: { send: 0.05, wait: 0.05, drop: 0.9 } } } });
+  });
+  const wss = new WebSocketServer({ server });
+  wss.on("connection", (ws, req) => {
+    seen.push({ path: req.url.split("?")[0], auth: req.headers.authorization, model: new URL(req.url, "http://x").searchParams.get("model") });
+    ws.on("message", (raw, binary) => { if (!binary && JSON.parse(String(raw)).type === "CloseStream") ws.close(1000); });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const env = { VOICE_GATE_BASE_URL: `${base}/v1/`, VOICE_GATE_MODEL: "voice-gate-clef", VOICE_GATE_API_KEY: "owner",
+    STT_BASE_URL: `${base.replace("http", "ws")}/v1`, STT_API_KEY: "owner" };
+  const NAMES = [...Object.keys(env), "DEEPGRAM_API_KEY", "DEEPGRAM_BASE_URL"];
+  const before = Object.fromEntries(NAMES.map((n) => [n, process.env[n]]));  // a real run's, for the sections after
+  for (const n of NAMES) delete process.env[n];
+  Object.assign(process.env, env);
+
+  const gate = gates.systemone;
+  check(!gate.problem() && await decide(gate, "um, okay", "") === "drop", "systemone: asks the endpoint, reads its answer");
+  check(seen[0].path === "/v1/systemone" && seen[0].auth === "Bearer owner" && seen[0].body.model === "voice-gate-clef"
+    && seen[0].body.questions.ready.type === "choice", "the route and key, and the same question as the other gates", JSON.stringify(seen[0]));
+  const failure = async () => { try { await decide(gate, "x", ""); } catch (e) { return e; } };
+  process.env.VOICE_GATE_API_KEY = "spent";
+  const spent = await failure();
+  check(spent?.code === "quota" && reason(gate, spent) === "the decision model's endpoint says the account is over its limit or out of credit",
+    "a spent budget (422 budget_exceeded): out of credit", `${spent?.code}: ${spent && reason(gate, spent)}`);
+  process.env.VOICE_GATE_API_KEY = "wrong";
+  check((await failure())?.code === "auth", "a refused key: auth");
+  delete process.env.VOICE_GATE_MODEL;
+  check(!!gate.problem(), "no model: not configured", gate.problem());
+
+  const listen = async () => {
+    seen.length = 0;
+    const stream = await providers.deepgram.open({ model: "nova-3" }, () => {});
+    await stream.finish();
+    return seen[0];
+  };
+  const viaProxy = await listen();
+  check(viaProxy?.path === "/v1/listen" && viaProxy.auth === "Bearer owner" && viaProxy.model === "nova-3",
+    "deepgram without its own key: STT_BASE_URL, with the key as Bearer", JSON.stringify(viaProxy));
+  process.env.DEEPGRAM_API_KEY = "dg"; process.env.DEEPGRAM_BASE_URL = `${base.replace("http", "ws")}/own`;
+  const own = await listen();
+  check(own?.path === "/own/listen" && own.auth === "Token dg", "with DEEPGRAM_API_KEY: Deepgram's own settings, never the proxy's", JSON.stringify(own));
+  delete process.env.DEEPGRAM_API_KEY; delete process.env.DEEPGRAM_BASE_URL; delete process.env.STT_BASE_URL; delete process.env.STT_API_KEY;
+  check(providers.deepgram.problem() === "Deepgram needs an API key", "neither: needs a key");
+
+  for (const n of NAMES) if (before[n] === undefined) delete process.env[n]; else process.env[n] = before[n];
+  wss.close(); server.close();
+}
+
+section("the model list leaves out routes that aren't for chat");
+{
+  const { forChat } = await import("../agent/extensions/model/routes.ts");
+  const list = [{ id: "gpt" }, { id: "luna", mode: "chat" }, { id: "nova-3", mode: "audio_transcription" },
+    { id: "voice-gate-clef", mode: "evaluation" }, { id: "o-pro", mode: "responses" }];
+  const kept = list.filter(forChat).map((m) => m.id).join(" ");
+  check(kept === "gpt luna o-pro", "chat, responses and unsaid kept; speech to text and the decision model left out", kept);
 }
 
 // ---- real gates: phrases whose verdict isn't in doubt ----

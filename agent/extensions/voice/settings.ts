@@ -7,8 +7,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 export const NAMES = ["STT_PROVIDER", "STT_MODEL", "DEEPGRAM_API_KEY", "STT_BASE_URL", "STT_API_KEY",
-  "VOICE_GATE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "TYPESAFE_API_KEY"];
-export const SECRETS = new Set(["DEEPGRAM_API_KEY", "STT_API_KEY", "CLOUDFLARE_API_TOKEN", "TYPESAFE_API_KEY"]);
+  "VOICE_GATE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "TYPESAFE_API_KEY",
+  "VOICE_GATE_BASE_URL", "VOICE_GATE_API_KEY", "VOICE_GATE_MODEL"];
+export const SECRETS = new Set(["DEEPGRAM_API_KEY", "STT_API_KEY", "CLOUDFLARE_API_TOKEN", "TYPESAFE_API_KEY", "VOICE_GATE_API_KEY"]);
 
 const host = () => (globalThis as any).chalky;  // absent in tests that load a provider alone: the environment only
 const file = () => host() && path.join(host().data, "voice.json");

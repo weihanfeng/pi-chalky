@@ -3,17 +3,18 @@
 // doesn't cost the agent a turn and filler never reaches it. The session (../session.ts) asks it and keeps the safety rules (a time limit, send on
 // error). Gates differ only in where the question goes (endpoint, key, envelope), so each file here is that alone;
 // they all speak the System One API (TypeSafe's, which Cloudflare's Clef copies).
-// Setting (../settings.ts): VOICE_GATE = clef-flash | clef | jev | off (the default: every pause sends), and each
-// gate's own key. A failure throws a GateError: its code says what kind (auth: key refused; quota: out of credit or
+// Setting (../settings.ts): VOICE_GATE = clef-flash | clef | jev | systemone (any System One endpoint, e.g. LiteLLM)
+// | off (the default: every pause sends), and each gate's own key. A failure throws a GateError: its code says what kind (auth: key refused; quota: out of credit or
 // allowance; late: past TIMEOUT_MS; network, provider: likely a one-off), for the session to decide what to do.
 import { setting } from "../settings.ts";
 import clef from "./clef.ts";
 import jev from "./jev.ts";
+import systemone from "./systemone.ts";
 import { gateError, type Gate, type Verdict } from "./types.ts";
 
 export { reason, type Gate, type GateError, type Verdict } from "./types.ts";
 
-export const gates: Record<string, Gate> = { "clef-flash": clef("clef-flash"), clef: clef("clef"), jev };
+export const gates: Record<string, Gate> = { "clef-flash": clef("clef-flash"), clef: clef("clef"), jev, systemone };
 
 const TIMEOUT_MS = 1000;  // later than this, the pause just sends: a slow gate is worse than none
 const DROP_P = 0.6;       // dropping someone's words is worse than one wasted turn: only when it's clear

@@ -202,10 +202,11 @@ Set these in the environment before starting `chalky`. All are optional.
 | `STT_PROVIDER` | `browser` | Speech to text for the microphone: `deepgram` (streams, words show as you speak), `openai-batch` (any OpenAI-style `/audio/transcriptions` endpoint, a piece at each pause) or `browser` (the browser's own) |
 | `STT_MODEL` | per provider | The provider's model (`nova-3` for Deepgram, `whisper-1` for `openai-batch`) |
 | `DEEPGRAM_API_KEY` | | The key for `deepgram` |
-| `STT_BASE_URL`, `STT_API_KEY` | | The endpoint and key for `openai-batch` (`STT_BASE_URL` alone also picks it, as before) |
-| `VOICE_GATE` | `off` | A decision model that checks, at each pause in speech, whether what was said is ready for the agent, so a pause mid-thought or an "um" doesn't cost a turn: `clef-flash`, `clef` (Cloudflare) or `jev` (TypeSafe). Off: every pause sends |
+| `STT_BASE_URL`, `STT_API_KEY` | | The endpoint and key for `openai-batch` (`STT_BASE_URL` alone also picks it, as before). For `deepgram` without `DEEPGRAM_API_KEY`: a proxy that speaks Deepgram's API, such as LiteLLM's `ws://…/deepgram/v1`, with its key |
+| `VOICE_GATE` | `off` | A decision model that checks, at each pause in speech, whether what was said is ready for the agent, so a pause mid-thought or an "um" doesn't cost a turn: `clef-flash`, `clef` (Cloudflare), `jev` (TypeSafe) or `systemone` (any System One endpoint, such as LiteLLM's). Off: every pause sends |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | | For `clef-flash` and `clef` (a token with Workers AI permission) |
 | `TYPESAFE_API_KEY` | | For `jev` |
+| `VOICE_GATE_BASE_URL`, `VOICE_GATE_API_KEY`, `VOICE_GATE_MODEL` | | For `systemone`: the endpoint (up to `/v1`), its key, and the route to ask |
 
 ## Run from source
 

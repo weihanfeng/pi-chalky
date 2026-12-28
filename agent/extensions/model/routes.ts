@@ -1,13 +1,18 @@
 // The "chalky" provider: the MODEL_BASE_URL endpoint (in Chalky: keyproxy -> LiteLLM), a pi dynamic provider
 // (pi's custom-provider docs, "Supply and refresh models"; as pi narrows OpenRouter to a key's models). Registered
 // with MODEL_NAME only; pi's refresh fetches what the endpoint offers now (GET MODEL_BASE_URL/models: LiteLLM answers
-// with the routes the key allows, and their context sizes) and keeps the last list when it can't. Refreshed when an
+// with the routes the key allows, and their context sizes and modes) and keeps the last list when it can't. Routes
+// that aren't for chat (speech to text, the voice decision model, embeddings) are left out of it. Refreshed when an
 // agent starts (server.ts), when /model opens and after a login (login.ts). MODEL_CONTEXT_WINDOW: the context size
 // when the endpoint doesn't say; pi compacts when a request would leave less than 16384 tokens of it.
 const route = (id: string, context?: number, output?: number) => ({
   id, name: id, reasoning: true, input: ["text", "image"] as ("text" | "image")[], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: context ?? Number(process.env.MODEL_CONTEXT_WINDOW || 200000), maxTokens: Math.min(output ?? 16000, 16000),
 });
+
+// LiteLLM says each route's mode; an agent can talk to these (no mode: not LiteLLM, or not said: kept)
+const CHAT = new Set(["chat", "responses", "completion"]);
+export const forChat = (m: any) => !m.mode || CHAT.has(m.mode);
 
 export const provider = () => ({
   baseUrl: process.env.MODEL_BASE_URL,
@@ -21,7 +26,8 @@ export const provider = () => ({
       const r = await fetch(`${process.env.MODEL_BASE_URL}/models`, {
         headers: { authorization: `Bearer ${process.env.MODEL_API_KEY}` }, signal: AbortSignal.any([context.signal, AbortSignal.timeout(10_000)]) });
       if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-      const list = ((await r.json()).data ?? []).map((m: any) => route(m.id, m.max_input_tokens, m.max_output_tokens));
+      const list = ((await r.json()).data ?? []).filter(forChat)
+        .map((m: any) => route(m.id, m.max_input_tokens, m.max_output_tokens));
       return list.length ? list : undefined;
     } catch (e: any) {
       if (!context.signal.aborted) console.error(`model: ${process.env.MODEL_BASE_URL}/models failed: ${e?.message ?? e}`);
