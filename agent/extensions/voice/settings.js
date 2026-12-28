@@ -28,6 +28,10 @@ const PARTS = [
     { id: "clef", name: "Cloudflare Clef", how: "larger, slower", fields: CLOUDFLARE },
     { id: "jev", name: "TypeSafe Jev", how: "paid", fields: [
       { name: "TYPESAFE_API_KEY", label: "API key", secret: true, required: true, hint: "console.typesafe.ai → Keys" }] },
+    { id: "systemone", name: "System One endpoint", how: "e.g. LiteLLM", fields: [
+      { name: "VOICE_GATE_BASE_URL", label: "Base URL", required: true, placeholder: "http://localhost:4000/v1" },
+      { name: "VOICE_GATE_API_KEY", label: "API key", secret: true },
+      { name: "VOICE_GATE_MODEL", label: "Model", required: true, hint: "The route's name, e.g. a Jev or Clef route" }] },
   ] },
 ];
 

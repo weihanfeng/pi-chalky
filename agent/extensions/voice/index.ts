@@ -5,8 +5,8 @@
 //   STT_PROVIDER  deepgram | openai-batch | browser (the default; with only STT_BASE_URL set: openai-batch)
 //   STT_MODEL     the provider's model (each has a default)
 //   and the provider's own: deepgram DEEPGRAM_API_KEY; openai-batch STT_BASE_URL, STT_API_KEY (see each file)
-//   VOICE_GATE    clef-flash | clef | jev | off (the default): a decision model that says, at each pause, whether
-//                 what was said is ready for the agent (gates/), with its own key
+//   VOICE_GATE    clef-flash | clef | jev | systemone | off (the default): a decision model that says, at each
+//                 pause, whether what was said is ready for the agent (gates/), with its own key
 // "browser": no provider here; voice.js uses the browser's own speech recognition (Chrome, Edge, Safari).
 // Nothing is checked on save: a key is judged when it's used. A refused one is remembered (settings.ts) and not
 // tried again until the settings change; voice falls back meanwhile (the browser's recognition; no decision model)
